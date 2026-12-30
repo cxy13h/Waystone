@@ -11,6 +11,9 @@ dist/
 out/
 release/
 
+# Local offline knowledge base & trade dictionary
+data/
+
 # Logs & OS junk
 *.log
 npm-debug.log*

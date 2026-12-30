@@ -2,17 +2,25 @@ import { ipcMain, shell } from 'electron';
 import type {
   AppSnapshot,
   ImageAttachmentInput,
+  TradeWhisperInput,
   UpdateSettingsInput,
 } from '../shared/types';
 import type { AgentEngine } from './agent';
-import { applySettingsPatch, testApiConnection, toPublicSettings } from './config';
+import {
+  applySettingsPatch,
+  resolveEffectiveConfig,
+  testApiConnection,
+  toPublicSettings,
+} from './config';
+import type { Poe2Service } from './poe2/service';
 import type { AppStore } from './store';
 import type { WindowManager } from './windows';
 
 export function registerIpcHandlers(
   store: AppStore,
   windows: WindowManager,
-  agent: AgentEngine
+  agent: AgentEngine,
+  poe2: Poe2Service
 ): void {
   store.setEventListener((event) => {
     windows.broadcast(event);
@@ -26,7 +34,7 @@ export function registerIpcHandlers(
       activeConversation: store.getConversation(activeConversationId),
       settings: toPublicSettings(store.getSettings()),
       commandBar: store.getCommandBarState(),
-      dockStatus: store.getDockStatus(),
+      islandStatus: store.getIslandStatus(),
     };
   });
 
@@ -73,29 +81,16 @@ export function registerIpcHandlers(
     agent.retryLastTurn(conversationId);
   });
 
-  ipcMain.handle(
-    'llai:toggleChecklistItem',
-    (
-      _e,
-      input: { conversationId: string; messageId: string; blockId: string; itemId: string }
-    ) => {
-      store.toggleChecklistItem(
-        input.conversationId,
-        input.messageId,
-        input.blockId,
-        input.itemId
-      );
-    }
-  );
-
-  ipcMain.handle('llai:submitCommandBar', (_e, prompt: string) => {
+  ipcMain.handle('llai:submitCommandBar', (_e, prompt: string, images?: ImageAttachmentInput[]) => {
     const text = (prompt ?? '').trim();
-    if (!text) throw new Error('请输入内容');
+    const validImages = Array.isArray(images) ? images : [];
+    if (!text && validImages.length === 0) throw new Error('请输入内容');
     if (store.isCommandBarRunning()) {
       const current = store.getCommandBarState();
       return { conversationId: current.conversationId ?? '' };
     }
-    const { conversationId } = agent.startTurn(null, text, 'command_bar');
+    windows.setIslandTall(false);
+    const { conversationId } = agent.startTurn(null, text, 'command_bar', validImages);
     return { conversationId };
   });
 
@@ -109,17 +104,26 @@ export function registerIpcHandlers(
   });
 
   ipcMain.handle('llai:resetCommandBar', () => {
+    windows.setIslandTall(false);
     store.resetCommandBar();
   });
 
-  ipcMain.handle('llai:hideCommandBar', () => {
-    windows.hideCommandBar();
+  ipcMain.handle('llai:collapseIsland', () => {
+    windows.collapseIsland();
+  });
+
+  ipcMain.handle('llai:expandIsland', () => {
+    windows.expandIsland();
+  });
+
+  ipcMain.on('llai:setIslandTall', (_e, tall: boolean) => {
+    windows.setIslandTall(Boolean(tall));
   });
 
   ipcMain.handle('llai:openMainWithConversation', (_e, conversationId?: string | null) => {
     windows.openMainWindow(conversationId ?? store.getCommandBarState().conversationId);
     if (!store.isCommandBarRunning()) {
-      windows.hideCommandBar();
+      windows.collapseIsland();
     }
   });
 
@@ -131,14 +135,12 @@ export function registerIpcHandlers(
     windows.openMainWindow();
   });
 
-  ipcMain.on('llai:dragDockStart', () => windows.dragDockStart());
-  ipcMain.on('llai:dragDockMove', (_e, dx: number, dy: number) => {
-    if (Number.isFinite(dx) && Number.isFinite(dy)) {
-      windows.dragDockMove(dx, dy);
-    }
+  ipcMain.on('llai:dragIslandStart', () => windows.dragIslandStart());
+  ipcMain.on('llai:dragIslandMove', (_e, dx: number) => {
+    if (Number.isFinite(dx)) windows.dragIslandMove(dx);
   });
-  ipcMain.on('llai:dragDockEnd', () => windows.dragDockEnd());
-  ipcMain.on('llai:showDockMenu', () => windows.showDockContextMenu());
+  ipcMain.on('llai:dragIslandEnd', () => windows.dragIslandEnd());
+  ipcMain.on('llai:showIslandMenu', () => windows.showIslandContextMenu());
   ipcMain.on('llai:windowControl', (_e, action: 'minimize' | 'maximize' | 'close') => {
     windows.handleMainWindowControl(action);
   });
@@ -146,9 +148,14 @@ export function registerIpcHandlers(
   ipcMain.handle('llai:updateSettings', (_e, patch: UpdateSettingsInput) => {
     const next = applySettingsPatch(store.getSettings(), patch);
     store.setSettings(next);
-    if (windows.dockWindow && !windows.dockWindow.isDestroyed()) {
-      if (next.dock.visible) windows.dockWindow.showInactive();
-      else windows.dockWindow.hide();
+    const eff = resolveEffectiveConfig(next);
+    poe2.reloadTradeConfig(eff.poesessid || null);
+    if (windows.islandWindow && !windows.islandWindow.isDestroyed()) {
+      if (next.island.visible) windows.islandWindow.showInactive();
+      else {
+        store.setIslandExpanded(false);
+        windows.islandWindow.hide();
+      }
     }
     return toPublicSettings(next);
   });
@@ -159,6 +166,22 @@ export function registerIpcHandlers(
       return testApiConnection(store.getSettings(), draft);
     }
   );
+
+  ipcMain.handle('llai:tradeWhisper', (_e, input: TradeWhisperInput) => {
+    return poe2.whisper(input);
+  });
+
+  ipcMain.handle('llai:openLoginWindow', async () => {
+    await windows.openLoginWindow({ fresh: true });
+  });
+
+  ipcMain.handle('llai:logoutPoe', async () => {
+    const next = applySettingsPatch(store.getSettings(), { clearPoesessid: true });
+    store.setSettings(next);
+    poe2.reloadTradeConfig(null);
+    await windows.clearPoeLoginSession().catch(() => {});
+    return toPublicSettings(next);
+  });
 
   ipcMain.handle('llai:openExternalUrl', async (_e, url: string) => {
     try {

@@ -7,7 +7,7 @@ import type {
   CommandBarState,
   Conversation,
   ConversationSummary,
-  DockStatus,
+  IslandStatus,
   MessageBlock,
   StoredSettings,
   StreamEventPayload,
@@ -79,7 +79,7 @@ export class AppStore {
   private settings: StoredSettings = structuredClone(DEFAULT_STORED_SETTINGS);
   private runningIds: Set<string> = new Set();
   private commandBar: CommandBarState = { ...INITIAL_COMMAND_BAR_STATE };
-  private commandBarOpen = false;
+  private islandExpanded = false;
   private dirtyConvIds: Set<string> = new Set();
   private saveTimer: NodeJS.Timeout | null = null;
   private listener: ((event: StreamEventPayload) => void) | null = null;
@@ -156,18 +156,23 @@ export class AppStore {
     const baseUrl = this.getSetting('base_url') ?? '';
     const model = this.getSetting('model') ?? '';
     const apiKeyEncrypted = this.getSetting('api_key_encrypted');
-    const dockSideRaw = this.getSetting('dock_side');
-    const dockOffsetRaw = this.getSetting('dock_offset_y');
-    const dockVisibleRaw = this.getSetting('dock_visible');
+    const poesessidEncrypted = this.getSetting('poesessid_encrypted');
+    const defaultLeague =
+      this.getSetting('default_league') ?? DEFAULT_STORED_SETTINGS.defaultLeague;
+    const islandOffsetRaw = this.getSetting('island_offset_x');
+    const islandVisibleRaw = this.getSetting('island_visible');
 
     this.settings = {
       baseUrl,
       model,
       apiKeyEncrypted,
-      dock: {
-        side: dockSideRaw === 'left' ? 'left' : 'right',
-        offsetYRatio: dockOffsetRaw ? Math.min(0.88, Math.max(0.08, Number(dockOffsetRaw))) : 0.42,
-        visible: dockVisibleRaw === 'false' ? false : true,
+      poesessidEncrypted,
+      defaultLeague,
+      island: {
+        offsetXRatio: islandOffsetRaw
+          ? Math.min(0.88, Math.max(0.12, Number(islandOffsetRaw)))
+          : 0.5,
+        visible: islandVisibleRaw === 'false' ? false : true,
       },
     };
 
@@ -355,9 +360,10 @@ export class AppStore {
       this.setSetting('base_url', next.baseUrl || '');
       this.setSetting('model', next.model || '');
       this.setSetting('api_key_encrypted', next.apiKeyEncrypted);
-      this.setSetting('dock_side', next.dock.side);
-      this.setSetting('dock_offset_y', String(next.dock.offsetYRatio));
-      this.setSetting('dock_visible', String(next.dock.visible));
+      this.setSetting('poesessid_encrypted', next.poesessidEncrypted);
+      this.setSetting('default_league', next.defaultLeague || DEFAULT_STORED_SETTINGS.defaultLeague);
+      this.setSetting('island_offset_x', String(next.island.offsetXRatio));
+      this.setSetting('island_visible', String(next.island.visible));
       this.db.exec('COMMIT');
     } catch (err) {
       try {
@@ -368,7 +374,7 @@ export class AppStore {
       console.error('[sqlite] setSettings failed:', err);
     }
     this.emit({ type: 'settings_updated', settings: toPublicSettings(this.settings) });
-    this.emit({ type: 'dock_status_updated', status: this.getDockStatus() });
+    this.emit({ type: 'island_status_updated', status: this.getIslandStatus() });
   }
 
   public getCommandBarState(): CommandBarState {
@@ -387,17 +393,21 @@ export class AppStore {
     return this.getCommandBarState();
   }
 
-  public setCommandBarOpen(open: boolean): void {
-    if (this.commandBarOpen === open) return;
-    this.commandBarOpen = open;
-    this.emit({ type: 'dock_status_updated', status: this.getDockStatus() });
+  public setIslandExpanded(expanded: boolean): void {
+    if (this.islandExpanded === expanded) return;
+    this.islandExpanded = expanded;
+    this.emit({ type: 'island_status_updated', status: this.getIslandStatus() });
+  }
+
+  public isIslandExpanded(): boolean {
+    return this.islandExpanded;
   }
 
   public isCommandBarRunning(): boolean {
     return this.commandBar.phase === 'running';
   }
 
-  public getDockStatus(): DockStatus {
+  public getIslandStatus(): IslandStatus {
     let unreadCount = 0;
     let hasError = false;
     for (const conv of this.conversations.values()) {
@@ -411,8 +421,7 @@ export class AppStore {
       runningCount: this.runningIds.size,
       unreadCount,
       hasError,
-      side: this.settings.dock.side,
-      commandBarOpen: this.commandBarOpen,
+      expanded: this.islandExpanded,
     };
   }
 
@@ -549,25 +558,7 @@ export class AppStore {
     this.emit({
       type: 'conversations_updated',
       conversations: this.getSummaries(),
-      dockStatus: this.getDockStatus(),
+      islandStatus: this.getIslandStatus(),
     });
-  }
-
-  public toggleChecklistItem(
-    conversationId: string,
-    messageId: string,
-    blockId: string,
-    itemId: string
-  ): void {
-    const conv = this.conversations.get(conversationId);
-    if (!conv) return;
-    const msg = conv.messages.find((m) => m.id === messageId);
-    if (!msg) return;
-    const blk = msg.blocks.find((b) => b.id === blockId);
-    if (!blk || blk.type !== 'card' || blk.card.cardType !== 'action_checklist') return;
-    const item = blk.card.payload.items.find((i) => i.id === itemId);
-    if (!item) return;
-    item.checked = !item.checked;
-    this.notifyConversationMutated(conversationId, true);
   }
 }

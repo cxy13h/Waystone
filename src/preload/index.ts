@@ -11,25 +11,29 @@ const api: LlaiApi = {
   sendMessage: (input) => ipcRenderer.invoke('llai:sendMessage', input),
   abortGeneration: (conversationId) => ipcRenderer.invoke('llai:abortGeneration', conversationId),
   retryLastTurn: (conversationId) => ipcRenderer.invoke('llai:retryLastTurn', conversationId),
-  toggleChecklistItem: (input) => ipcRenderer.invoke('llai:toggleChecklistItem', input),
 
-  submitCommandBar: (prompt) => ipcRenderer.invoke('llai:submitCommandBar', prompt),
+  submitCommandBar: (prompt, images) => ipcRenderer.invoke('llai:submitCommandBar', prompt, images),
   abortCommandBar: () => ipcRenderer.invoke('llai:abortCommandBar'),
   resetCommandBar: () => ipcRenderer.invoke('llai:resetCommandBar'),
-  hideCommandBar: () => ipcRenderer.invoke('llai:hideCommandBar'),
+  collapseIsland: () => ipcRenderer.invoke('llai:collapseIsland'),
+  expandIsland: () => ipcRenderer.invoke('llai:expandIsland'),
+  setIslandTall: (tall) => ipcRenderer.send('llai:setIslandTall', tall),
   openMainWithConversation: (conversationId) =>
     ipcRenderer.invoke('llai:openMainWithConversation', conversationId),
 
   toggleCommandBar: () => ipcRenderer.invoke('llai:toggleCommandBar'),
   openMainWindow: () => ipcRenderer.invoke('llai:openMainWindow'),
-  dragDockStart: () => ipcRenderer.send('llai:dragDockStart'),
-  dragDockMove: (deltaX, deltaY) => ipcRenderer.send('llai:dragDockMove', deltaX, deltaY),
-  dragDockEnd: () => ipcRenderer.send('llai:dragDockEnd'),
-  showWindowMenu: () => ipcRenderer.send('llai:showDockMenu'),
+  dragIslandStart: () => ipcRenderer.send('llai:dragIslandStart'),
+  dragIslandMove: (deltaX) => ipcRenderer.send('llai:dragIslandMove', deltaX),
+  dragIslandEnd: () => ipcRenderer.send('llai:dragIslandEnd'),
+  showIslandMenu: () => ipcRenderer.send('llai:showIslandMenu'),
   windowControl: (action) => ipcRenderer.send('llai:windowControl', action),
 
   updateSettings: (patch) => ipcRenderer.invoke('llai:updateSettings', patch),
   testConnection: (draft) => ipcRenderer.invoke('llai:testConnection', draft),
+  tradeWhisper: (input) => ipcRenderer.invoke('llai:tradeWhisper', input),
+  openLoginWindow: () => ipcRenderer.invoke('llai:openLoginWindow'),
+  logoutPoe: () => ipcRenderer.invoke('llai:logoutPoe'),
   openExternalUrl: (url) => ipcRenderer.invoke('llai:openExternalUrl', url),
 
   onEvent: (listener: (event: StreamEventPayload) => void) => {
