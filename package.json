@@ -1,0 +1,36 @@
+{
+  "name": "llai-desktop-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Custom low-distraction desktop AI Agent prototype with typed streaming and pure Tool Calling cards",
+  "type": "module",
+  "main": "dist/main/index.mjs",
+  "scripts": {
+    "build:main": "node scripts/build-main.mjs",
+    "build:renderer": "vite build",
+    "build": "node scripts/build-main.mjs && vite build",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.main.json",
+    "dev": "node scripts/dev.mjs",
+    "start": "npm run build && electron ."
+  },
+  "dependencies": {
+    "@ai-sdk/openai-compatible": "^3.0.112",
+    "ai": "^7.1.23",
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "electron": "^45.8.2",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

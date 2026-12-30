@@ -1,0 +1,377 @@
+/* ===== Edge Dock floating handle (Light Frosted Glass) ===== */
+.dock-canvas {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  position: relative;
+  user-select: none;
+  background: transparent;
+}
+
+.dock-canvas.side-right {
+  justify-content: flex-end;
+}
+
+.dock-canvas.side-left {
+  justify-content: flex-start;
+}
+
+.dock-pill {
+  position: relative;
+  width: 16px;
+  height: 74px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  backdrop-filter: blur(20px) saturate(160%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+  transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 160ms ease,
+    border-color 160ms ease;
+  padding: 0;
+  outline: none;
+}
+
+.dock-canvas.side-right .dock-pill {
+  border-right: 0;
+  border-radius: 14px 0 0 14px;
+}
+
+.dock-canvas.side-left .dock-pill {
+  border-left: 0;
+  border-radius: 0 14px 14px 0;
+}
+
+.dock-pill:hover,
+.dock-pill.expanded {
+  width: 52px;
+  height: 92px;
+  background: rgba(255, 255, 255, 0.97);
+  border-color: rgba(37, 99, 235, 0.35);
+}
+
+.dock-handle-bar {
+  width: 3px;
+  height: 26px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.28);
+  transition: opacity 120ms ease;
+}
+
+.dock-pill.running .dock-handle-bar {
+  background: linear-gradient(180deg, #2563eb, #6366f1);
+}
+
+.dock-pill.unread .dock-handle-bar {
+  background: var(--success);
+}
+
+.dock-pill.error .dock-handle-bar {
+  background: var(--danger);
+}
+
+.dock-expanded-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 0;
+}
+
+.dock-action-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: rgba(15, 23, 42, 0.05);
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.dock-action-btn:hover {
+  background: rgba(37, 99, 235, 0.11);
+  border-color: rgba(37, 99, 235, 0.28);
+}
+
+.dock-action-btn.secondary {
+  height: 28px;
+  width: 34px;
+  color: var(--text-secondary);
+}
+
+.dock-status-badge {
+  position: absolute;
+  top: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid #ffffff;
+}
+
+.dock-canvas.side-right .dock-status-badge {
+  left: -3px;
+}
+
+.dock-canvas.side-left .dock-status-badge {
+  right: -3px;
+}
+
+.dock-status-badge.running {
+  background: var(--accent);
+  animation: dockPulse 1.4s infinite;
+}
+
+.dock-status-badge.unread {
+  background: var(--success);
+}
+
+.dock-status-badge.error {
+  background: var(--danger);
+}
+
+/* ===== Top Command Bar (Light Frosted Glass) ===== */
+.cmd-canvas {
+  width: 100%;
+  height: 100%;
+  padding: 12px 18px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+}
+
+.cmd-shell {
+  position: relative;
+  width: 100%;
+  height: 58px;
+  border-radius: 17px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(24px) saturate(160%);
+  box-shadow: var(--shadow-glass);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px 0 14px;
+  overflow: hidden;
+  transition: box-shadow 160ms ease, background 160ms ease;
+}
+
+.cmd-shell.running {
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 18px 44px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(37, 99, 235, 0.32);
+}
+
+.cmd-shell.done {
+  box-shadow: 0 18px 44px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(22, 163, 74, 0.32);
+}
+
+.cmd-shell.error {
+  box-shadow: 0 18px 44px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(220, 38, 38, 0.32);
+}
+
+.cmd-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgba(37, 99, 235, 0.12);
+  overflow: hidden;
+}
+
+.cmd-progress-beam {
+  width: 38%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, #2563eb, #6366f1, transparent);
+  animation: beamSlide 1.45s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.cmd-leading {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cmd-leading.done {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.cmd-leading.error {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.cmd-leading.aborted {
+  background: #f1f3f6;
+  color: var(--text-secondary);
+}
+
+.cmd-input {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.cmd-input::placeholder {
+  color: var(--text-muted);
+}
+
+.cmd-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.cmd-tool-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.cmd-tool-btn:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text-primary);
+}
+
+.cmd-tool-btn.placeholder {
+  color: var(--text-muted);
+}
+
+.cmd-tool-btn.placeholder:hover {
+  color: var(--text-secondary);
+}
+
+.cmd-submit-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--ink-btn);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 2px;
+}
+
+.cmd-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border-subtle);
+  margin: 0 2px;
+}
+
+.cmd-status-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.cmd-status-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmd-status-timer {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.cmd-status-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmd-action-chip {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: background 120ms ease;
+}
+
+.cmd-action-chip:hover {
+  background: #f5f6f8;
+}
+
+.cmd-action-chip.primary {
+  border-color: transparent;
+  background: var(--ink-btn);
+  color: #ffffff;
+}
+
+.cmd-action-chip.stop {
+  border-color: rgba(220, 38, 38, 0.3);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.cmd-action-chip.stop:hover {
+  background: rgba(220, 38, 38, 0.14);
+}
+
+.cmd-toast {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  animation: toastFade 150ms ease both;
+}
