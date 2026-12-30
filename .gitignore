@@ -11,8 +11,10 @@ dist/
 out/
 release/
 
-# Local offline knowledge base & trade dictionary
-data/
+# SQLite transient sidecar files
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
 
 # Logs & OS junk
 *.log
