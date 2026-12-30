@@ -358,64 +358,68 @@ const MarketItemCard: React.FC<{
       )}
 
       {/* 4. Footer */}
-      <footer className="mk-foot">
-        <div className="mk-seller">{sellerParts.join(' · ')}</div>
+      <div className="mk-bottom">
+        <footer className="mk-foot">
+          <div className="mk-seller" title={sellerParts.join(' · ')}>
+            {sellerParts.join(' · ')}
+          </div>
 
-        <div className="mk-actions">
-          {item.whisper && (
-            <button
-              type="button"
-              className="mk-btn-ghost"
-              title="复制私聊文本"
-              onClick={() => void handleCopyWhisper()}
-            >
-              {copiedWhisper ? <Check size={13} color="#16a34a" /> : <Copy size={13} />}
-            </button>
-          )}
+          <div className="mk-actions">
+            {item.whisper && (
+              <button
+                type="button"
+                className="mk-btn-ghost"
+                title="复制私聊文本"
+                onClick={() => void handleCopyWhisper()}
+              >
+                {copiedWhisper ? <Check size={13} color="#16a34a" /> : <Copy size={13} />}
+              </button>
+            )}
 
-          {canTravelHideout && (
-            <button
-              type="button"
-              disabled={actionState === 'loading'}
-              className={`mk-btn-primary ${actionState === 'sent' ? 'sent' : ''}`}
-              onClick={() => void triggerTradeAction('hideout')}
-            >
-              {actionState === 'loading' ? (
-                <Loader2 size={12.5} className="spin-slow" />
-              ) : actionState === 'sent' ? (
-                <Check size={12.5} />
-              ) : (
-                <DoorOpen size={12.5} />
-              )}
-              <span>{actionState === 'sent' ? '已发送传送' : '前往藏身处'}</span>
-            </button>
-          )}
+            {canTravelHideout && (
+              <button
+                type="button"
+                disabled={actionState === 'loading'}
+                className={`mk-btn-primary ${actionState === 'sent' ? 'sent' : ''}`}
+                onClick={() => void triggerTradeAction('hideout')}
+              >
+                {actionState === 'loading' ? (
+                  <Loader2 size={12.5} className="spin-slow" />
+                ) : actionState === 'sent' ? (
+                  <Check size={12.5} />
+                ) : (
+                  <DoorOpen size={12.5} />
+                )}
+                <span>{actionState === 'sent' ? '已发送传送' : '前往藏身处'}</span>
+              </button>
+            )}
 
-          {canDirectWhisper && (
-            <button
-              type="button"
-              disabled={actionState === 'loading'}
-              className={`mk-btn-primary ${actionState === 'sent' ? 'sent' : ''}`}
-              onClick={() => void triggerTradeAction('whisper')}
-            >
-              {actionState === 'loading' ? (
-                <Loader2 size={12.5} className="spin-slow" />
-              ) : actionState === 'sent' ? (
-                <Check size={12.5} />
-              ) : (
-                <MessageSquare size={12.5} />
-              )}
-              <span>{actionState === 'sent' ? '已发送私聊' : '直接私聊'}</span>
-            </button>
-          )}
-        </div>
-      </footer>
+            {canDirectWhisper && (
+              <button
+                type="button"
+                disabled={actionState === 'loading'}
+                className={`mk-btn-primary ${actionState === 'sent' ? 'sent' : ''}`}
+                onClick={() => void triggerTradeAction('whisper')}
+              >
+                {actionState === 'loading' ? (
+                  <Loader2 size={12.5} className="spin-slow" />
+                ) : actionState === 'sent' ? (
+                  <Check size={12.5} />
+                ) : (
+                  <MessageSquare size={12.5} />
+                )}
+                <span>{actionState === 'sent' ? '已发送私聊' : '直接私聊'}</span>
+              </button>
+            )}
+          </div>
+        </footer>
 
-      {actionMsg && (
-        <div className={`mk-feedback ${actionState === 'error' ? 'error' : 'ok'}`}>
-          {actionMsg}
-        </div>
-      )}
+        {actionMsg && (
+          <div className={`mk-feedback ${actionState === 'error' ? 'error' : 'ok'}`}>
+            {actionMsg}
+          </div>
+        )}
+      </div>
     </article>
   );
 };
