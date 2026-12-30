@@ -1,7 +1,5 @@
 import { tool } from 'ai';
 import { z } from 'zod';
-import type { Poe2MarketGridPayload } from '../../shared/card-schemas';
-import { uid } from '../../shared/utils';
 import { KnowledgeStore } from './knowledgeStore';
 import { TradeAPIError, TradeClient } from './tradeClient';
 import { TradeDictionary } from './tradeDictionary';
@@ -30,26 +28,12 @@ function isJwtExpired(token: string, skewSeconds = 15): boolean {
   }
 }
 
-function stripTokensForLlm<T extends Record<string, unknown>>(payload: T): T {
-  const items = Array.isArray(payload.items) ? payload.items : null;
-  if (!items) return payload;
-  return {
-    ...payload,
-    items: items.map((it) => {
-      if (!it || typeof it !== 'object') return it;
-      const clone = { ...(it as Record<string, unknown>) };
-      delete clone.hideout_token;
-      delete clone.whisper_token;
-      return clone;
-    }),
-  };
-}
-
 export class Poe2Service {
   private readonly kbStore: KnowledgeStore;
   private tradeCfg: TradeSettings;
   private dictionary: TradeDictionary;
   private tradeClient: TradeClient;
+  private retiredClients: Set<TradeClient> = new Set();
 
   constructor(poesessid?: string | null) {
     const kbCfg = buildKnowledgeSettings();
@@ -60,14 +44,49 @@ export class Poe2Service {
   }
 
   public reloadTradeConfig(poesessid?: string | null): void {
-    this.tradeClient.close();
-    this.tradeCfg = buildTradeSettings(poesessid);
+    const nextCfg = buildTradeSettings(poesessid);
+    const sameEndpoints =
+      nextCfg.httpCacheDbPath === this.tradeCfg.httpCacheDbPath &&
+      nextCfg.dictDbPath === this.tradeCfg.dictDbPath &&
+      nextCfg.seedDictDbPath === this.tradeCfg.seedDictDbPath &&
+      nextCfg.dictCacheDir === this.tradeCfg.dictCacheDir &&
+      nextCfg.seedDictCacheDir === this.tradeCfg.seedDictCacheDir &&
+      nextCfg.baseUrl === this.tradeCfg.baseUrl &&
+      nextCfg.realm === this.tradeCfg.realm;
+
+    if (sameEndpoints) {
+      // Update auth token in place so in-flight requests and rate limiter state remain intact
+      this.tradeCfg = nextCfg;
+      this.tradeClient.updatePoesessid(nextCfg.poesessid);
+      return;
+    }
+
+    const oldClient = this.tradeClient;
+    const oldDict = this.dictionary;
+    this.tradeCfg = nextCfg;
     this.dictionary = new TradeDictionary(this.tradeCfg);
     this.tradeClient = new TradeClient(this.tradeCfg);
+
+    oldDict.close();
+    oldClient.close();
+    if (!oldClient.isClosed()) {
+      this.retiredClients.add(oldClient);
+    }
+    for (const retired of this.retiredClients) {
+      if (retired.isClosed()) {
+        this.retiredClients.delete(retired);
+      }
+    }
   }
 
   public close(): void {
-    this.tradeClient.close();
+    this.tradeClient.forceClose();
+    for (const retired of this.retiredClients) {
+      retired.forceClose();
+    }
+    this.retiredClients.clear();
+    this.dictionary.close();
+    this.kbStore.close();
   }
 
   private ensureKbReady(): void {
@@ -110,7 +129,9 @@ export class Poe2Service {
     queryId?: string | null;
   }): Promise<{ ok: boolean; mode: 'hideout' | 'whisper'; token?: string; message: string }> {
     const mode = input.mode === 'whisper' ? 'whisper' : 'hideout';
-    if (!this.tradeCfg.poesessid) {
+    const client = this.tradeClient;
+    const cfg = this.tradeCfg;
+    if (!cfg.poesessid) {
       return {
         ok: false,
         mode,
@@ -124,8 +145,8 @@ export class Poe2Service {
 
     const refreshToken = async (): Promise<string | null> => {
       if (!itemId || !queryId) return null;
-      const fetched = await this.tradeClient.fetch(queryId, [itemId], {
-        realm: this.tradeCfg.realm,
+      const fetched = await client.fetch(queryId, [itemId], {
+        realm: cfg.realm,
         useCache: false,
       });
       const entry = fetched.result[0] as { listing?: Record<string, unknown> } | undefined;
@@ -134,6 +155,7 @@ export class Poe2Service {
       return typeof fresh === 'string' && fresh ? fresh : null;
     };
 
+    client.beginOp();
     try {
       if (!activeToken || isJwtExpired(activeToken)) {
         const refreshed = await refreshToken();
@@ -146,7 +168,7 @@ export class Poe2Service {
 
       let resp: Record<string, unknown>;
       try {
-        resp = await this.tradeClient.whisper(activeToken);
+        resp = await client.whisper(activeToken);
       } catch (firstErr) {
         if (
           firstErr instanceof TradeAPIError &&
@@ -159,14 +181,14 @@ export class Poe2Service {
             return { ok: false, mode, message: '该商品可能已售出或下架' };
           }
           activeToken = refreshed;
-          resp = await this.tradeClient.whisper(activeToken);
+          resp = await client.whisper(activeToken);
         } else {
           throw firstErr;
         }
       }
 
       if (resp.continue === true) {
-        resp = await this.tradeClient.whisper(activeToken, { continueAction: true });
+        resp = await client.whisper(activeToken, { continueAction: true });
       }
 
       return {
@@ -193,14 +215,14 @@ export class Poe2Service {
         return { ok: false, mode, message: err.message };
       }
       return { ok: false, mode, message: '发送失败，请确认游戏已登录' };
+    } finally {
+      client.endOp();
     }
   }
 
-  public createTools(opts: {
-    defaultLeague: string;
-    marketSnapshots: Map<string, Poe2MarketGridPayload>;
-  }) {
-    const { defaultLeague, marketSnapshots } = opts;
+  public createTools(opts: { defaultLeague: string }) {
+    const { defaultLeague } = opts;
+    const queryLeagues = new Map<string, string>();
 
     return {
       // =====================================================================
@@ -501,7 +523,7 @@ export class Poe2Service {
       }),
 
       trade_search_market: tool({
-        description: `执行国服市集检索（仅限明确查价/估价/找在售装备时调用；默认赛季 ${defaultLeague}，默认 status=securable 立即购买）。多抗性/多属性需求优先使用 stats 的 count/weight 组；建议先经 trade_validate_query 校验，0 结果最多放宽 1~2 次，遇限流或鉴权错误勿原地重试。返回 result_id、query_id、total、价格统计与前 fetch_limit 条挂单数据。`,
+        description: `执行国服市集检索（仅限明确查价/估价/找在售装备时调用；默认赛季 ${defaultLeague}，默认 status=securable 立即购买）。多抗性/多属性需求优先使用 stats 的 count/weight 组；建议先经 trade_validate_query 校验，0 结果最多放宽 1~2 次，遇限流或鉴权错误勿原地重试。返回 query_id、league、total、价格统计、前 fetch_limit 条完整挂单（含交互 token）与后续待翻页 next_item_ids。`,
         inputSchema: z.object({
           league: z.string().optional().describe(`目标赛季，默认 ${defaultLeague}`),
           query: z.record(z.string(), z.unknown()),
@@ -543,6 +565,9 @@ export class Poe2Service {
           const queryId = String(searchResp.id || '');
           const allIds = Array.isArray(searchResp.result) ? searchResp.result.map(String) : [];
           const total = typeof searchResp.total === 'number' ? searchResp.total : allIds.length;
+          if (queryId) {
+            queryLeagues.set(queryId, targetLeague);
+          }
           const marketUrl = queryId ? this.tradeClient.buildSearchUrl(targetLeague, queryId) : null;
 
           let items: ReturnType<typeof summarizeListing>[] = [];
@@ -566,26 +591,10 @@ export class Poe2Service {
 
           const priceSummary = summarizePrices(items);
           const fetchedAt = formatTs(searchResp._fetched_at);
-          let resultId: string | null = null;
-
-          if (items.length > 0) {
-            resultId = uid('mktres');
-            marketSnapshots.set(resultId, {
-              league: targetLeague,
-              queryId: queryId || null,
-              total,
-              fetchedCount: items.length,
-              fetchedAt,
-              marketUrl,
-              priceSummary,
-              items,
-            });
-          }
 
           const hasInstantBuy = items.some((it) => it.seller.method === 'psapi');
           const out: Record<string, unknown> = {
             ok: true,
-            result_id: resultId,
             league: targetLeague,
             query_id: queryId,
             total,
@@ -605,19 +614,23 @@ export class Poe2Service {
             out.method_note = 'method="psapi" 表示游戏内一口价托管直购，卖家离线亦可直接购买。';
           }
           if (allIds.length > clampedFetch) {
-            out.next_item_ids = allIds.slice(clampedFetch, clampedFetch + 10);
+            out.next_item_ids = allIds.slice(clampedFetch);
           }
           if (fetchWarning) out.fetch_warning = fetchWarning;
-          return stripTokensForLlm(out);
+          return out;
         },
       }),
 
       trade_fetch_listings: tool({
         description:
-          '基于已有 query_id 翻页拉取更多挂单详情（单次最多 10-20 条），返回 result_id 与挂单数据。',
+          '基于已有 query_id 翻页拉取更多挂单详情（单次最多 10-20 条），返回完整挂单数据（含交互 token）。跨轮次翻页时建议一并传入原检索的 league。',
         inputSchema: z.object({
           query_id: z.string(),
           item_ids: z.array(z.string()),
+          league: z
+            .string()
+            .optional()
+            .describe('可选，原查询所属赛季；跨轮次翻页建议显式传入'),
           compute_metrics: z.boolean().optional(),
           use_cache: z.boolean().optional(),
         }),
@@ -626,6 +639,7 @@ export class Poe2Service {
           if (!queryId || args.item_ids.length === 0) {
             return { ok: false, error: 'query_id 和 item_ids 不能为空' };
           }
+          const targetLeague = args.league?.trim() || queryLeagues.get(queryId) || defaultLeague;
           try {
             const resp = await this.tradeClient.fetch(queryId, args.item_ids, {
               realm: this.tradeCfg.realm,
@@ -636,32 +650,18 @@ export class Poe2Service {
             );
             const priceSummary = summarizePrices(items);
             const fetchedAt = formatTs(resp._fetched_at);
-            let resultId: string | null = null;
 
-            if (items.length > 0) {
-              resultId = uid('mktres');
-              marketSnapshots.set(resultId, {
-                league: defaultLeague,
-                queryId,
-                total: items.length,
-                fetchedCount: items.length,
-                fetchedAt,
-                marketUrl: this.tradeClient.buildSearchUrl(defaultLeague, queryId),
-                priceSummary,
-                items,
-              });
-            }
-
-            return stripTokensForLlm({
+            return {
               ok: true,
-              result_id: resultId,
+              league: targetLeague,
               query_id: queryId,
+              market_url: this.tradeClient.buildSearchUrl(targetLeague, queryId),
               fetched_count: items.length,
               fetched_at: fetchedAt,
               price_summary: priceSummary,
               items,
               rate_limit: this.tradeClient.rateLimiter.status(),
-            });
+            };
           } catch (err) {
             return this.wrapTradeError(err);
           }

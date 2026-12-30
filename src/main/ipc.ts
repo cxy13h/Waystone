@@ -146,10 +146,13 @@ export function registerIpcHandlers(
   });
 
   ipcMain.handle('llai:updateSettings', (_e, patch: UpdateSettingsInput) => {
+    const prevEff = resolveEffectiveConfig(store.getSettings());
     const next = applySettingsPatch(store.getSettings(), patch);
     store.setSettings(next);
     const eff = resolveEffectiveConfig(next);
-    poe2.reloadTradeConfig(eff.poesessid || null);
+    if (prevEff.poesessid !== eff.poesessid) {
+      poe2.reloadTradeConfig(eff.poesessid || null);
+    }
     if (windows.islandWindow && !windows.islandWindow.isDestroyed()) {
       if (next.island.visible) windows.islandWindow.showInactive();
       else {

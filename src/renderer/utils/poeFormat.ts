@@ -21,6 +21,42 @@ const CURRENCY_LABELS: Record<string, { name: string; color: string }> = {
   'lesser-jewellers-orb': { name: '低阶工匠石', color: '#64748b' },
 };
 
+const CURRENCY_SORT_RANK: Record<string, number> = {
+  transmute: 10,
+  aug: 20,
+  'armourers-scrap': 30,
+  'blacksmiths-whetstone': 31,
+  'glassblowers-bauble': 32,
+  'artificers-orb': 35,
+  'lesser-jewellers-orb': 38,
+  chance: 40,
+  alch: 50,
+  alchemy: 50,
+  regal: 60,
+  vaal: 70,
+  exalted: 80,
+  'gemcutters-prism': 90,
+  'greater-jewellers-orb': 95,
+  chaos: 100,
+  annul: 110,
+  'perfect-jewellers-orb': 120,
+  divine: 130,
+  mirror: 140,
+};
+
+export function normalizeCurrencyKey(currency: string | null): string {
+  if (!currency) return '';
+  const key = currency.trim().toLowerCase();
+  if (key === 'alchemy') return 'alch';
+  return key;
+}
+
+export function getCurrencySortRank(currency: string | null): number {
+  const key = normalizeCurrencyKey(currency);
+  if (!key) return Number.MAX_SAFE_INTEGER;
+  return CURRENCY_SORT_RANK[key] ?? 500;
+}
+
 export function formatCurrency(currency: string | null): { name: string; color: string } {
   if (!currency) return { name: '', color: '#334155' };
   const key = currency.trim().toLowerCase();

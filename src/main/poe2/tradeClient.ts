@@ -33,6 +33,9 @@ export class TradeClient {
   readonly settings: TradeSettings;
   readonly cache: PersistentCache;
   readonly rateLimiter: TradeRateLimiter;
+  private activeOps = 0;
+  private closeRequested = false;
+  private closed = false;
 
   constructor(
     settings: TradeSettings,
@@ -50,7 +53,40 @@ export class TradeClient {
       });
   }
 
+  updatePoesessid(poesessid: string | null): void {
+    this.settings.poesessid = poesessid?.trim() || null;
+  }
+
+  beginOp(): void {
+    this.activeOps += 1;
+  }
+
+  endOp(): void {
+    this.activeOps = Math.max(0, this.activeOps - 1);
+    if (this.closeRequested && this.activeOps === 0) {
+      this.closeNow();
+    }
+  }
+
+  isClosed(): boolean {
+    return this.closed;
+  }
+
   close(): void {
+    this.closeRequested = true;
+    if (this.activeOps === 0) {
+      this.closeNow();
+    }
+  }
+
+  forceClose(): void {
+    this.closeRequested = true;
+    this.closeNow();
+  }
+
+  private closeNow(): void {
+    if (this.closed) return;
+    this.closed = true;
     this.cache.close();
   }
 
@@ -184,7 +220,12 @@ export class TradeClient {
   }
 
   async getData(name: "leagues" | "items" | "stats" | "filters"): Promise<Record<string, unknown>> {
-    return this.requestJson("data", "GET", `/api/trade2/data/${name}`);
+    this.beginOp();
+    try {
+      return await this.requestJson("data", "GET", `/api/trade2/data/${name}`);
+    } finally {
+      this.endOp();
+    }
   }
 
   async search(
@@ -192,18 +233,23 @@ export class TradeClient {
     payload: Record<string, unknown>,
     useCache = true,
   ): Promise<Record<string, unknown> & { _cached: boolean; _fetched_at: number }> {
-    const cacheKey = makeCacheKey({ league, realm: this.settings.realm, payload });
-    if (useCache && this.settings.searchCacheTtlSeconds > 0) {
-      const hit = this.cache.get<Record<string, unknown>>("search", cacheKey);
-      if (hit) {
-        return { ...hit.value, _cached: true, _fetched_at: hit.createdAt };
+    this.beginOp();
+    try {
+      const cacheKey = makeCacheKey({ league, realm: this.settings.realm, payload });
+      if (useCache && this.settings.searchCacheTtlSeconds > 0) {
+        const hit = this.cache.get<Record<string, unknown>>("search", cacheKey);
+        if (hit) {
+          return { ...hit.value, _cached: true, _fetched_at: hit.createdAt };
+        }
       }
+      const urlPath = `/api/trade2/search/${encodeURIComponent(this.settings.realm)}/${encodeURIComponent(league)}`;
+      const data = await this.requestJson("search", "POST", urlPath, { body: payload });
+      const now = Date.now() / 1000;
+      this.cache.set("search", cacheKey, data, this.settings.searchCacheTtlSeconds);
+      return { ...data, _cached: false, _fetched_at: now };
+    } finally {
+      this.endOp();
     }
-    const urlPath = `/api/trade2/search/${encodeURIComponent(this.settings.realm)}/${encodeURIComponent(league)}`;
-    const data = await this.requestJson("search", "POST", urlPath, { body: payload });
-    const now = Date.now() / 1000;
-    this.cache.set("search", cacheKey, data, this.settings.searchCacheTtlSeconds);
-    return { ...data, _cached: false, _fetched_at: now };
   }
 
   async fetch(
@@ -219,58 +265,63 @@ export class TradeClient {
     if (itemIds.length === 0) {
       return { result: [], _cached_count: 0, _fetched_count: 0, _fetched_at: Date.now() / 1000 };
     }
-    const effectiveRealm = opts.realm || this.settings.realm;
-    const useCache = opts.useCache ?? true;
-    const targetIds = Array.from(new Set(itemIds)).slice(0, this.settings.maxFetchItems);
+    this.beginOp();
+    try {
+      const effectiveRealm = opts.realm || this.settings.realm;
+      const useCache = opts.useCache ?? true;
+      const targetIds = Array.from(new Set(itemIds)).slice(0, this.settings.maxFetchItems);
 
-    const resolved = new Map<string, Record<string, unknown>>();
-    const missing: string[] = [];
-    let cachedCount = 0;
+      const resolved = new Map<string, Record<string, unknown>>();
+      const missing: string[] = [];
+      let cachedCount = 0;
 
-    if (useCache && this.settings.fetchCacheTtlSeconds > 0) {
-      for (const id of targetIds) {
-        const key = makeCacheKey({ realm: effectiveRealm, id });
-        const hit = this.cache.get<Record<string, unknown>>("fetch_item", key);
-        if (hit) {
-          resolved.set(id, hit.value);
-          cachedCount += 1;
-        } else {
-          missing.push(id);
+      if (useCache && this.settings.fetchCacheTtlSeconds > 0) {
+        for (const id of targetIds) {
+          const key = makeCacheKey({ realm: effectiveRealm, id });
+          const hit = this.cache.get<Record<string, unknown>>("fetch_item", key);
+          if (hit) {
+            resolved.set(id, hit.value);
+            cachedCount += 1;
+          } else {
+            missing.push(id);
+          }
+        }
+      } else {
+        missing.push(...targetIds);
+      }
+
+      let fetchedCount = 0;
+      for (let i = 0; i < missing.length; i += TradeClient.FETCH_BATCH_SIZE) {
+        const batch = missing.slice(i, i + TradeClient.FETCH_BATCH_SIZE);
+        const joined = batch.map((x) => encodeURIComponent(x)).join(",");
+        const data = await this.requestJson("fetch", "GET", `/api/trade2/fetch/${joined}`, {
+          params: { query: queryId, realm: effectiveRealm },
+        });
+        const entries = Array.isArray(data.result) ? (data.result as Record<string, unknown>[]) : [];
+        for (const entry of entries) {
+          if (entry && typeof entry === "object" && entry.id) {
+            const eid = String(entry.id);
+            resolved.set(eid, entry);
+            const key = makeCacheKey({ realm: effectiveRealm, id: eid });
+            this.cache.set("fetch_item", key, entry, this.settings.fetchCacheTtlSeconds);
+            fetchedCount += 1;
+          }
         }
       }
-    } else {
-      missing.push(...targetIds);
+
+      const ordered = targetIds
+        .map((id) => resolved.get(id))
+        .filter((x): x is Record<string, unknown> => Boolean(x));
+
+      return {
+        result: ordered,
+        _cached_count: cachedCount,
+        _fetched_count: fetchedCount,
+        _fetched_at: Date.now() / 1000,
+      };
+    } finally {
+      this.endOp();
     }
-
-    let fetchedCount = 0;
-    for (let i = 0; i < missing.length; i += TradeClient.FETCH_BATCH_SIZE) {
-      const batch = missing.slice(i, i + TradeClient.FETCH_BATCH_SIZE);
-      const joined = batch.map((x) => encodeURIComponent(x)).join(",");
-      const data = await this.requestJson("fetch", "GET", `/api/trade2/fetch/${joined}`, {
-        params: { query: queryId, realm: effectiveRealm },
-      });
-      const entries = Array.isArray(data.result) ? (data.result as Record<string, unknown>[]) : [];
-      for (const entry of entries) {
-        if (entry && typeof entry === "object" && entry.id) {
-          const eid = String(entry.id);
-          resolved.set(eid, entry);
-          const key = makeCacheKey({ realm: effectiveRealm, id: eid });
-          this.cache.set("fetch_item", key, entry, this.settings.fetchCacheTtlSeconds);
-          fetchedCount += 1;
-        }
-      }
-    }
-
-    const ordered = targetIds
-      .map((id) => resolved.get(id))
-      .filter((x): x is Record<string, unknown> => Boolean(x));
-
-    return {
-      result: ordered,
-      _cached_count: cachedCount,
-      _fetched_count: fetchedCount,
-      _fetched_at: Date.now() / 1000,
-    };
   }
 
   /**
@@ -292,6 +343,11 @@ export class TradeClient {
     if (opts.continueAction) {
       payload.continue = true;
     }
-    return this.requestJson("whisper", "POST", "/api/trade2/whisper", { body: payload });
+    this.beginOp();
+    try {
+      return await this.requestJson("whisper", "POST", "/api/trade2/whisper", { body: payload });
+    } finally {
+      this.endOp();
+    }
   }
 }

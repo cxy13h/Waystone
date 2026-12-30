@@ -3,17 +3,16 @@ import { z } from 'zod';
 import type { CardBlock } from '../../shared/types';
 import { uid } from '../../shared/utils';
 import { poe2MarketCardTemplate } from './poe2MarketCard';
-import type { CardRenderContext, CardTemplate } from './types';
+import type { CardTemplate } from './types';
 
 /**
  * Central self-describing card template registry.
- * Adding a new card type only requires appending a CardTemplate here —
- * zero changes needed in the System Prompt or AgentEngine.
+ * Completely decoupled from business tools — the Agent supplies full card data directly.
+ * Adding a new card type only requires appending a CardTemplate here.
  */
 const CARD_TEMPLATES: readonly CardTemplate[] = [poe2MarketCardTemplate];
 
 export function buildRenderCardTool(
-  ctx: CardRenderContext,
   onCardReady: (toolCallId: string, block: CardBlock) => void
 ) {
   if (CARD_TEMPLATES.length === 1) {
@@ -22,7 +21,7 @@ export function buildRenderCardTool(
       description: tpl.description,
       inputSchema: tpl.inputSchema as z.ZodType<Record<string, unknown>>,
       execute: async (input, options) => {
-        const res = tpl.resolve(input, ctx);
+        const res = tpl.resolve(input);
         if (!res.ok || !res.card) {
           return { ok: false, error: res.error ?? '卡片渲染失败' };
         }
@@ -52,7 +51,7 @@ export function buildRenderCardTool(
     execute: async (input, options) => {
       const tpl = byType.get(input.cardType);
       if (!tpl) return { ok: false, error: `未知卡片类型: ${input.cardType}` };
-      const res = tpl.resolve(input.payload, ctx);
+      const res = tpl.resolve(input.payload);
       if (!res.ok || !res.card) {
         return { ok: false, error: res.error ?? '卡片渲染失败' };
       }

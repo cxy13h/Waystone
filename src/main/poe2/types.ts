@@ -15,6 +15,8 @@ export interface TradeSettings {
   userDataDir: string;
   dictCacheDir: string;
   dictDbPath: string;
+  seedDictCacheDir: string;
+  seedDictDbPath: string;
   httpCacheDbPath: string;
   dictTtlSeconds: number;
   searchCacheTtlSeconds: number;
@@ -63,8 +65,10 @@ export function buildTradeSettings(poesessid?: string | null, dataDir?: string):
     poesessid: poesessid?.trim() || null,
     dataDir: dir,
     userDataDir,
-    dictCacheDir: existsSync(userDictCache) ? userDictCache : staticDictCache,
-    dictDbPath: existsSync(userDictDb) ? userDictDb : staticDictDb,
+    dictCacheDir: userDictCache,
+    dictDbPath: userDictDb,
+    seedDictCacheDir: staticDictCache,
+    seedDictDbPath: staticDictDb,
     httpCacheDbPath: join(userDataDir, 'trade2_http_cache.sqlite'),
     dictTtlSeconds: 86_400,
     searchCacheTtlSeconds: 120,

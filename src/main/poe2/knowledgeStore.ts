@@ -195,31 +195,54 @@ interface WikiRow {
 export class KnowledgeStore {
   readonly settings: KnowledgeSettings;
   readonly dbPath: string;
+  private db: DatabaseSync | null = null;
 
   constructor(settings: KnowledgeSettings) {
     this.settings = settings;
     this.dbPath = settings.dbPath;
   }
 
+  close(): void {
+    if (this.db) {
+      try {
+        this.db.close();
+      } catch {
+        // ignore close error
+      }
+      this.db = null;
+    }
+  }
+
   private open(): DatabaseSync {
+    if (this.db) return this.db;
     if (!fs.existsSync(this.dbPath)) {
       throw new Error(`知识库尚未构建 (${this.dbPath})，请先运行同步。`);
     }
     const db = new DatabaseSync(this.dbPath, { readOnly: true });
     db.exec("PRAGMA busy_timeout=5000;");
+    this.db = db;
     return db;
   }
 
   isBuilt(): boolean {
+    if (this.db) return true;
     if (!fs.existsSync(this.dbPath)) return false;
+    let db: DatabaseSync | null = null;
     try {
-      const db = new DatabaseSync(this.dbPath, { readOnly: true });
-      try {
-        return Boolean(db.prepare("SELECT 1 FROM meta WHERE key = 'built_at'").get());
-      } finally {
+      db = new DatabaseSync(this.dbPath, { readOnly: true });
+      db.exec("PRAGMA busy_timeout=5000;");
+      if (!db.prepare("SELECT 1 FROM meta WHERE key = 'built_at'").get()) {
         db.close();
+        return false;
       }
+      this.db = db;
+      return true;
     } catch {
+      try {
+        db?.close();
+      } catch {
+        // ignore
+      }
       return false;
     }
   }
@@ -256,81 +279,77 @@ export class KnowledgeStore {
 
   getCatalog(): Record<string, unknown> {
     const db = this.open();
-    try {
-      const metaRows = db.prepare("SELECT key, value FROM meta").all() as Array<{ key: string; value: string }>;
-      const meta = Object.fromEntries(metaRows.map((r) => [String(r.key), String(r.value)]));
-      const topicRows = db
-        .prepare("SELECT entity_type, subtype, category, count FROM topics ORDER BY entity_type, count DESC")
-        .all() as Array<{ entity_type: string; subtype: string; category: string; count: number }>;
+    const metaRows = db.prepare("SELECT key, value FROM meta").all() as Array<{ key: string; value: string }>;
+    const meta = Object.fromEntries(metaRows.map((r) => [String(r.key), String(r.value)]));
+    const topicRows = db
+      .prepare("SELECT entity_type, subtype, category, count FROM topics ORDER BY entity_type, count DESC")
+      .all() as Array<{ entity_type: string; subtype: string; category: string; count: number }>;
 
-      const byType: Record<
-        string,
-        { total: number; subtypes: Record<string, number>; top_categories: Array<{ subtype: string; category: string; count: number }> }
-      > = {};
-      for (const r of topicRows) {
-        const b = (byType[r.entity_type] ??= { total: 0, subtypes: {}, top_categories: [] });
-        const cnt = Number(r.count);
-        b.total += cnt;
-        b.subtypes[r.subtype] = (b.subtypes[r.subtype] || 0) + cnt;
-        if (r.category) b.top_categories.push({ subtype: r.subtype, category: r.category, count: cnt });
-      }
-      for (const b of Object.values(byType)) {
-        b.top_categories = b.top_categories.sort((a, c) => c.count - a.count).slice(0, 40);
-      }
-
-      const ascRows = db
-        .prepare(
-          "SELECT canonical_id, name_en, category, subtype FROM entities WHERE entity_type = 'ascendancy' ORDER BY CASE WHEN subtype = 'unused' THEN 1 ELSE 0 END, category, name_en",
-        )
-        .all() as Array<{ canonical_id: string; name_en: string; category: string; subtype: string }>;
-      const ascendancies = ascRows.map((r) => ({
-        canonical_id: r.canonical_id,
-        id: r.canonical_id.split(":", 2)[1],
-        name_en: r.name_en,
-        base_class: r.category,
-        subtype: r.subtype,
-      }));
-
-      const classes = db
-        .prepare("SELECT canonical_id, name_en, summary FROM entities WHERE entity_type = 'class' ORDER BY name_en")
-        .all();
-      const modDomains = db
-        .prepare("SELECT domain, generation_type, COUNT(*) AS count FROM mods GROUP BY domain, generation_type ORDER BY count DESC LIMIT 40")
-        .all();
-      const poolClasses = (
-        db.prepare("SELECT item_class FROM mod_pools ORDER BY item_class").all() as Array<{ item_class: string }>
-      ).map((r) => r.item_class);
-      const statGroups = db
-        .prepare("SELECT group_id AS 'group', COUNT(*) AS count FROM stat_bilingual GROUP BY group_id ORDER BY count DESC")
-        .all();
-
-      const wikiByType: Record<string, number> = {};
-      try {
-        const wrows = db
-          .prepare("SELECT doc_type, COUNT(*) AS cnt FROM wiki_docs GROUP BY doc_type ORDER BY cnt DESC")
-          .all() as Array<{ doc_type: string; cnt: number }>;
-        for (const r of wrows) wikiByType[r.doc_type] = Number(r.cnt);
-      } catch {
-        // older db without wiki_docs
-      }
-
-      return {
-        meta,
-        patch_version: meta.patch_version || "unknown",
-        entity_types: byType,
-        classes,
-        ascendancies,
-        mod_domains: modDomains,
-        mod_pool_item_classes: poolClasses,
-        stat_bilingual_groups: statGroups,
-        wiki_docs: {
-          total: Object.values(wikiByType).reduce((a, b) => a + b, 0),
-          by_type: wikiByType,
-        },
-      };
-    } finally {
-      db.close();
+    const byType: Record<
+      string,
+      { total: number; subtypes: Record<string, number>; top_categories: Array<{ subtype: string; category: string; count: number }> }
+    > = {};
+    for (const r of topicRows) {
+      const b = (byType[r.entity_type] ??= { total: 0, subtypes: {}, top_categories: [] });
+      const cnt = Number(r.count);
+      b.total += cnt;
+      b.subtypes[r.subtype] = (b.subtypes[r.subtype] || 0) + cnt;
+      if (r.category) b.top_categories.push({ subtype: r.subtype, category: r.category, count: cnt });
     }
+    for (const b of Object.values(byType)) {
+      b.top_categories = b.top_categories.sort((a, c) => c.count - a.count).slice(0, 40);
+    }
+
+    const ascRows = db
+      .prepare(
+        "SELECT canonical_id, name_en, category, subtype FROM entities WHERE entity_type = 'ascendancy' ORDER BY CASE WHEN subtype = 'unused' THEN 1 ELSE 0 END, category, name_en",
+      )
+      .all() as Array<{ canonical_id: string; name_en: string; category: string; subtype: string }>;
+    const ascendancies = ascRows.map((r) => ({
+      canonical_id: r.canonical_id,
+      id: r.canonical_id.split(":", 2)[1],
+      name_en: r.name_en,
+      base_class: r.category,
+      subtype: r.subtype,
+    }));
+
+    const classes = db
+      .prepare("SELECT canonical_id, name_en, summary FROM entities WHERE entity_type = 'class' ORDER BY name_en")
+      .all();
+    const modDomains = db
+      .prepare("SELECT domain, generation_type, COUNT(*) AS count FROM mods GROUP BY domain, generation_type ORDER BY count DESC LIMIT 40")
+      .all();
+    const poolClasses = (
+      db.prepare("SELECT item_class FROM mod_pools ORDER BY item_class").all() as Array<{ item_class: string }>
+    ).map((r) => r.item_class);
+    const statGroups = db
+      .prepare("SELECT group_id AS 'group', COUNT(*) AS count FROM stat_bilingual GROUP BY group_id ORDER BY count DESC")
+      .all();
+
+    const wikiByType: Record<string, number> = {};
+    try {
+      const wrows = db
+        .prepare("SELECT doc_type, COUNT(*) AS cnt FROM wiki_docs GROUP BY doc_type ORDER BY cnt DESC")
+        .all() as Array<{ doc_type: string; cnt: number }>;
+      for (const r of wrows) wikiByType[r.doc_type] = Number(r.cnt);
+    } catch {
+      // older db without wiki_docs
+    }
+
+    return {
+      meta,
+      patch_version: meta.patch_version || "unknown",
+      entity_types: byType,
+      classes,
+      ascendancies,
+      mod_domains: modDomains,
+      mod_pool_item_classes: poolClasses,
+      stat_bilingual_groups: statGroups,
+      wiki_docs: {
+        total: Object.values(wikiByType).reduce((a, b) => a + b, 0),
+        by_type: wikiByType,
+      },
+    };
   }
 
   browseCategory(
@@ -351,30 +370,26 @@ export class KnowledgeStore {
     }
     const clause = where.join(" AND ");
     const db = this.open();
-    try {
-      const total = Number(
-        (db.prepare(`SELECT COUNT(*) AS c FROM entities WHERE ${clause}`).get(...params) as { c: number }).c,
-      );
-      const rows = db
-        .prepare(
-          `SELECT canonical_id, entity_type, subtype, category, name_en, name_cn, name_tw, summary, tags_json, source, patch_version
-           FROM entities WHERE ${clause}
-           ORDER BY CASE subtype WHEN 'debug' THEN 3 WHEN 'hideout' THEN 2 WHEN 'hidden' THEN 2 WHEN 'unused' THEN 3 ELSE 0 END, name_en COLLATE NOCASE
-           LIMIT ? OFFSET ?`,
-        )
-        .all(...params, limit, offset) as unknown as EntityRow[];
-      return {
-        entity_type: entityType,
-        category: opts.category ?? null,
-        subtype: opts.subtype ?? null,
-        total,
-        offset,
-        limit,
-        results: rows.map((r) => this.formatEntitySummary(r)),
-      };
-    } finally {
-      db.close();
-    }
+    const total = Number(
+      (db.prepare(`SELECT COUNT(*) AS c FROM entities WHERE ${clause}`).get(...params) as { c: number }).c,
+    );
+    const rows = db
+      .prepare(
+        `SELECT canonical_id, entity_type, subtype, category, name_en, name_cn, name_tw, summary, tags_json, source, patch_version
+         FROM entities WHERE ${clause}
+         ORDER BY CASE subtype WHEN 'debug' THEN 3 WHEN 'hideout' THEN 2 WHEN 'hidden' THEN 2 WHEN 'unused' THEN 3 ELSE 0 END, name_en COLLATE NOCASE
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, limit, offset) as unknown as EntityRow[];
+    return {
+      entity_type: entityType,
+      category: opts.category ?? null,
+      subtype: opts.subtype ?? null,
+      total,
+      offset,
+      limit,
+      results: rows.map((r) => this.formatEntitySummary(r)),
+    };
   }
 
   searchEntities(
@@ -403,101 +418,97 @@ export class KnowledgeStore {
     }
 
     const db = this.open();
-    try {
-      for (const sq of expanded) {
-        const exactRows = db
-          .prepare(
-            `SELECT e.canonical_id, e.entity_type, e.subtype, e.category, e.name_en, e.name_cn, e.name_tw, e.summary, e.tags_json, e.source, e.patch_version
-             FROM entities e
-             WHERE (LOWER(e.canonical_id) = ? OR LOWER(e.name_en) = ? OR LOWER(e.name_cn) = ? OR LOWER(e.name_tw) = ?)
-             ${extraSql} LIMIT 50`,
-          )
-          .all(sq, sq, sq, sq, ...extraParams) as unknown as EntityRow[];
-        for (const r of exactRows) candidates.set(r.canonical_id, r);
+    for (const sq of expanded) {
+      const exactRows = db
+        .prepare(
+          `SELECT e.canonical_id, e.entity_type, e.subtype, e.category, e.name_en, e.name_cn, e.name_tw, e.summary, e.tags_json, e.source, e.patch_version
+           FROM entities e
+           WHERE (LOWER(e.canonical_id) = ? OR LOWER(e.name_en) = ? OR LOWER(e.name_cn) = ? OR LOWER(e.name_tw) = ?)
+           ${extraSql} LIMIT 50`,
+        )
+        .all(sq, sq, sq, sq, ...extraParams) as unknown as EntityRow[];
+      for (const r of exactRows) candidates.set(r.canonical_id, r);
 
-        const pat = `%${sq}%`;
-        const subRows = db
-          .prepare(
-            `SELECT e.canonical_id, e.entity_type, e.subtype, e.category, e.name_en, e.name_cn, e.name_tw, e.summary, e.tags_json, e.source, e.patch_version
-             FROM entities e
-             WHERE (LOWER(e.name_en) LIKE ? OR LOWER(e.name_cn) LIKE ? OR LOWER(e.name_tw) LIKE ? OR LOWER(e.summary) LIKE ?)
-             ${extraSql} LIMIT 120`,
-          )
-          .all(pat, pat, pat, pat, ...extraParams) as unknown as EntityRow[];
-        for (const r of subRows) {
-          if (!candidates.has(r.canonical_id)) candidates.set(r.canonical_id, r);
+      const pat = `%${sq}%`;
+      const subRows = db
+        .prepare(
+          `SELECT e.canonical_id, e.entity_type, e.subtype, e.category, e.name_en, e.name_cn, e.name_tw, e.summary, e.tags_json, e.source, e.patch_version
+           FROM entities e
+           WHERE (LOWER(e.name_en) LIKE ? OR LOWER(e.name_cn) LIKE ? OR LOWER(e.name_tw) LIKE ? OR LOWER(e.summary) LIKE ?)
+           ${extraSql} LIMIT 120`,
+        )
+        .all(pat, pat, pat, pat, ...extraParams) as unknown as EntityRow[];
+      for (const r of subRows) {
+        if (!candidates.has(r.canonical_id)) candidates.set(r.canonical_id, r);
+      }
+
+      const ftsQ = buildFtsQuery(sq);
+      if (ftsQ) {
+        try {
+          const frows = db
+            .prepare(
+              `SELECT e.canonical_id, e.entity_type, e.subtype, e.category, e.name_en, e.name_cn, e.name_tw, e.summary, e.tags_json, e.source, e.patch_version
+               FROM entities_fts f JOIN entities e ON e.canonical_id = f.canonical_id
+               WHERE entities_fts MATCH ? ${extraSql} LIMIT 120`,
+            )
+            .all(ftsQ, ...extraParams) as unknown as EntityRow[];
+          for (const r of frows) {
+            if (!candidates.has(r.canonical_id)) candidates.set(r.canonical_id, r);
+          }
+        } catch {
+          // ignore
         }
+      }
+    }
 
-        const ftsQ = buildFtsQuery(sq);
-        if (ftsQ) {
+    if (
+      !opts.entityTypes ||
+      opts.entityTypes.some((t) => t === "base_item" || t === "unique" || t === "skill_gem")
+    ) {
+      const normRaw = normalizeText(qRaw);
+      const terms = [normRaw, ...(CN_SYNONYMS[normRaw] || []).map(normalizeText)];
+      const queryTradeTbl = (tbl: "cn_trade_items" | "tw_trade_items", out: Array<Record<string, unknown>>) => {
+        const seen = new Set<string>();
+        for (const t of terms) {
+          const pat = `%${t}%`;
           try {
-            const frows = db
+            const rows = db
               .prepare(
-                `SELECT e.canonical_id, e.entity_type, e.subtype, e.category, e.name_en, e.name_cn, e.name_tw, e.summary, e.tags_json, e.source, e.patch_version
-                 FROM entities_fts f JOIN entities e ON e.canonical_id = f.canonical_id
-                 WHERE entities_fts MATCH ? ${extraSql} LIMIT 120`,
+                `SELECT category_id, category_label, type, name, display_text, is_unique, disc
+                 FROM ${tbl}
+                 WHERE LOWER(display_text) LIKE ? OR LOWER(type) LIKE ? OR LOWER(COALESCE(name, '')) LIKE ?
+                 ORDER BY is_unique DESC, LENGTH(display_text) LIMIT 25`,
               )
-              .all(ftsQ, ...extraParams) as unknown as EntityRow[];
-            for (const r of frows) {
-              if (!candidates.has(r.canonical_id)) candidates.set(r.canonical_id, r);
+              .all(pat, pat, pat) as Array<{
+              category_id: string;
+              category_label: string;
+              type: string;
+              name: string | null;
+              display_text: string;
+              is_unique: number;
+              disc: string | null;
+            }>;
+            for (const r of rows) {
+              const k = `${r.category_id}|${r.display_text}`;
+              if (seen.has(k)) continue;
+              seen.add(k);
+              out.push({
+                category: r.category_id,
+                category_label: r.category_label,
+                type: r.type,
+                name: r.name,
+                text: r.display_text,
+                unique: Boolean(r.is_unique),
+                ...(r.disc ? { disc: r.disc } : {}),
+              });
             }
           } catch {
-            // ignore
+            // ignore if table absent
           }
         }
-      }
-
-      if (
-        !opts.entityTypes ||
-        opts.entityTypes.some((t) => t === "base_item" || t === "unique" || t === "skill_gem")
-      ) {
-        const normRaw = normalizeText(qRaw);
-        const terms = [normRaw, ...(CN_SYNONYMS[normRaw] || []).map(normalizeText)];
-        const queryTradeTbl = (tbl: "cn_trade_items" | "tw_trade_items", out: Array<Record<string, unknown>>) => {
-          const seen = new Set<string>();
-          for (const t of terms) {
-            const pat = `%${t}%`;
-            try {
-              const rows = db
-                .prepare(
-                  `SELECT category_id, category_label, type, name, display_text, is_unique, disc
-                   FROM ${tbl}
-                   WHERE LOWER(display_text) LIKE ? OR LOWER(type) LIKE ? OR LOWER(COALESCE(name, '')) LIKE ?
-                   ORDER BY is_unique DESC, LENGTH(display_text) LIMIT 25`,
-                )
-                .all(pat, pat, pat) as Array<{
-                category_id: string;
-                category_label: string;
-                type: string;
-                name: string | null;
-                display_text: string;
-                is_unique: number;
-                disc: string | null;
-              }>;
-              for (const r of rows) {
-                const k = `${r.category_id}|${r.display_text}`;
-                if (seen.has(k)) continue;
-                seen.add(k);
-                out.push({
-                  category: r.category_id,
-                  category_label: r.category_label,
-                  type: r.type,
-                  name: r.name,
-                  text: r.display_text,
-                  unique: Boolean(r.is_unique),
-                  ...(r.disc ? { disc: r.disc } : {}),
-                });
-              }
-            } catch {
-              // ignore if table absent
-            }
-          }
-        };
-        queryTradeTbl("cn_trade_items", cnHits);
-        queryTradeTbl("tw_trade_items", twHits);
-      }
-    } finally {
-      db.close();
+      };
+      queryTradeTbl("cn_trade_items", cnHits);
+      queryTradeTbl("tw_trade_items", twHits);
     }
 
     const typePri: Record<string, number> = {
@@ -566,63 +577,59 @@ export class KnowledgeStore {
     const candidates = new Map<string, StatBiRow>();
 
     const db = this.open();
-    try {
-      const exact = db.prepare("SELECT * FROM stat_bilingual WHERE stat_id = ?").get(query.trim()) as
-        | StatBiRow
-        | undefined;
-      if (exact && (!group || exact.group_id === group)) {
-        return { query, count: 1, results: [this.formatStatBi(exact)] };
-      }
+    const exact = db.prepare("SELECT * FROM stat_bilingual WHERE stat_id = ?").get(query.trim()) as
+      | StatBiRow
+      | undefined;
+    if (exact && (!group || exact.group_id === group)) {
+      return { query, count: 1, results: [this.formatStatBi(exact)] };
+    }
 
-      for (const sq of expanded) {
-        const pat = `%${sq}%`;
-        const rows = (
-          group
-            ? db
-                .prepare(
-                  `SELECT * FROM stat_bilingual
-                   WHERE (LOWER(COALESCE(text_en,'')) LIKE ? OR LOWER(COALESCE(text_cn,'')) LIKE ? OR LOWER(COALESCE(text_tw,'')) LIKE ?)
-                     AND group_id = ? LIMIT 120`,
-                )
-                .all(pat, pat, pat, group)
-            : db
-                .prepare(
-                  `SELECT * FROM stat_bilingual
-                   WHERE (LOWER(COALESCE(text_en,'')) LIKE ? OR LOWER(COALESCE(text_cn,'')) LIKE ? OR LOWER(COALESCE(text_tw,'')) LIKE ?)
-                   LIMIT 120`,
-                )
-                .all(pat, pat, pat)
-        ) as unknown as StatBiRow[];
-        for (const r of rows) candidates.set(r.stat_id, r);
+    for (const sq of expanded) {
+      const pat = `%${sq}%`;
+      const rows = (
+        group
+          ? db
+              .prepare(
+                `SELECT * FROM stat_bilingual
+                 WHERE (LOWER(COALESCE(text_en,'')) LIKE ? OR LOWER(COALESCE(text_cn,'')) LIKE ? OR LOWER(COALESCE(text_tw,'')) LIKE ?)
+                   AND group_id = ? LIMIT 120`,
+              )
+              .all(pat, pat, pat, group)
+          : db
+              .prepare(
+                `SELECT * FROM stat_bilingual
+                 WHERE (LOWER(COALESCE(text_en,'')) LIKE ? OR LOWER(COALESCE(text_cn,'')) LIKE ? OR LOWER(COALESCE(text_tw,'')) LIKE ?)
+                 LIMIT 120`,
+              )
+              .all(pat, pat, pat)
+      ) as unknown as StatBiRow[];
+      for (const r of rows) candidates.set(r.stat_id, r);
 
-        const ftsQ = buildFtsQuery(sq);
-        if (ftsQ) {
-          try {
-            const frows = (
-              group
-                ? db
-                    .prepare(
-                      `SELECT s.* FROM stat_bilingual_fts f JOIN stat_bilingual s ON s.stat_id = f.stat_id
-                       WHERE stat_bilingual_fts MATCH ? AND s.group_id = ? LIMIT 120`,
-                    )
-                    .all(ftsQ, group)
-                : db
-                    .prepare(
-                      `SELECT s.* FROM stat_bilingual_fts f JOIN stat_bilingual s ON s.stat_id = f.stat_id
-                       WHERE stat_bilingual_fts MATCH ? LIMIT 120`,
-                    )
-                    .all(ftsQ)
-            ) as unknown as StatBiRow[];
-            for (const r of frows) {
-              if (!candidates.has(r.stat_id)) candidates.set(r.stat_id, r);
-            }
-          } catch {
-            // ignore
+      const ftsQ = buildFtsQuery(sq);
+      if (ftsQ) {
+        try {
+          const frows = (
+            group
+              ? db
+                  .prepare(
+                    `SELECT s.* FROM stat_bilingual_fts f JOIN stat_bilingual s ON s.stat_id = f.stat_id
+                     WHERE stat_bilingual_fts MATCH ? AND s.group_id = ? LIMIT 120`,
+                  )
+                  .all(ftsQ, group)
+              : db
+                  .prepare(
+                    `SELECT s.* FROM stat_bilingual_fts f JOIN stat_bilingual s ON s.stat_id = f.stat_id
+                     WHERE stat_bilingual_fts MATCH ? LIMIT 120`,
+                  )
+                  .all(ftsQ)
+          ) as unknown as StatBiRow[];
+          for (const r of frows) {
+            if (!candidates.has(r.stat_id)) candidates.set(r.stat_id, r);
           }
+        } catch {
+          // ignore
         }
       }
-    } finally {
-      db.close();
     }
 
     const wantsAlloc = q.includes("allocates") || q.includes("配置") || q.includes("涂油");
@@ -698,78 +705,81 @@ export class KnowledgeStore {
 
     const candidates = new Map<string, ModRow>();
     const db = this.open();
-    try {
-      if (expanded.length === 0) {
+    if (expanded.length === 0) {
+      const rows = db
+        .prepare(`SELECT * FROM mods m WHERE 1=1 ${extraSql} ORDER BY m.required_level DESC LIMIT ?`)
+        .all(...extraParams, limit) as unknown as ModRow[];
+      for (const r of rows) candidates.set(r.mod_id, r);
+    } else {
+      for (const sq of expanded) {
+        const pat = `%${sq.replace(/\s+/g, "")}%`;
+        const patSp = `%${sq}%`;
         const rows = db
-          .prepare(`SELECT * FROM mods m WHERE 1=1 ${extraSql} ORDER BY m.required_level DESC LIMIT ?`)
-          .all(...extraParams, limit) as unknown as ModRow[];
+          .prepare(
+            `SELECT * FROM mods m
+             WHERE (LOWER(m.mod_id) LIKE ? OR LOWER(m.name) LIKE ? OR LOWER(m.groups_json) LIKE ? OR LOWER(m.stats_json) LIKE ? OR LOWER(m.detail_json) LIKE ?)
+             ${extraSql} LIMIT 200`,
+          )
+          .all(pat, patSp, pat, pat, patSp, ...extraParams) as unknown as ModRow[];
         for (const r of rows) candidates.set(r.mod_id, r);
-      } else {
-        for (const sq of expanded) {
-          const pat = `%${sq.replace(/\s+/g, "")}%`;
-          const patSp = `%${sq}%`;
-          const rows = db
-            .prepare(
-              `SELECT * FROM mods m
-               WHERE (LOWER(m.mod_id) LIKE ? OR LOWER(m.name) LIKE ? OR LOWER(m.groups_json) LIKE ? OR LOWER(m.stats_json) LIKE ? OR LOWER(m.detail_json) LIKE ?)
-               ${extraSql} LIMIT 200`,
-            )
-            .all(pat, patSp, pat, pat, patSp, ...extraParams) as unknown as ModRow[];
-          for (const r of rows) candidates.set(r.mod_id, r);
 
-          const ftsQ = buildFtsQuery(sq);
-          if (ftsQ) {
-            try {
-              const frows = db
-                .prepare(
-                  `SELECT m.* FROM mods_fts f JOIN mods m ON m.mod_id = f.mod_id
-                   WHERE mods_fts MATCH ? ${extraSql} LIMIT 200`,
-                )
-                .all(ftsQ, ...extraParams) as unknown as ModRow[];
-              for (const r of frows) {
-                if (!candidates.has(r.mod_id)) candidates.set(r.mod_id, r);
-              }
-            } catch {
-              // ignore
+        const ftsQ = buildFtsQuery(sq);
+        if (ftsQ) {
+          try {
+            const frows = db
+              .prepare(
+                `SELECT m.* FROM mods_fts f JOIN mods m ON m.mod_id = f.mod_id
+                 WHERE mods_fts MATCH ? ${extraSql} LIMIT 200`,
+              )
+              .all(ftsQ, ...extraParams) as unknown as ModRow[];
+            for (const r of frows) {
+              if (!candidates.has(r.mod_id)) candidates.set(r.mod_id, r);
             }
+          } catch {
+            // ignore
           }
         }
       }
-    } finally {
-      db.close();
     }
 
-    const ranked = Array.from(candidates.values())
-      .sort((a, b) => {
-        const score = (r: ModRow) => {
-          const domPen = r.domain === "item" ? 0 : 1;
-          const det = JSON.parse(r.detail_json) as { text?: string };
-          const mtxt = normalizeText(cleanPoeMarkup(det.text || ""));
-          const midL = r.mod_id.toLowerCase();
-          const mgrpL = r.groups_json.toLowerCase();
-          const hitTier =
-            expanded.length === 0
-              ? 0
-              : expanded.some((sq) => mtxt.includes(sq))
-                ? 0
-                : expanded.some((sq) => midL.includes(sq.replace(/\s+/g, "")) || mgrpL.includes(sq.replace(/\s+/g, "")))
-                  ? 1
-                  : 2;
-          return [hitTier, domPen, mtxt ? mtxt.length : 999, Number(r.required_level)];
-        };
-        const sa = score(a);
-        const sb = score(b);
-        for (let i = 0; i < sa.length; i++) if (sa[i] !== sb[i]) return sa[i] - sb[i];
-        return a.mod_id.localeCompare(b.mod_id);
-      })
-      .slice(0, limit);
+    // Precompute sort keys and parsed text once per candidate (Schwartzian transform)
+    const compactExpanded = expanded.map((sq) => sq.replace(/\s+/g, ""));
+    const scored = Array.from(candidates.values()).map((r) => {
+      const domPen = r.domain === "item" ? 0 : 1;
+      const det = JSON.parse(r.detail_json) as { text?: string };
+      const rawText = det.text ? cleanPoeMarkup(det.text) : "";
+      const mtxt = normalizeText(rawText);
+      const midL = r.mod_id.toLowerCase();
+      const mgrpL = r.groups_json.toLowerCase();
+      const hitTier =
+        expanded.length === 0
+          ? 0
+          : expanded.some((sq) => mtxt.includes(sq))
+            ? 0
+            : compactExpanded.some((sq) => midL.includes(sq) || mgrpL.includes(sq))
+              ? 1
+              : 2;
+      return {
+        row: r,
+        cleanText: rawText,
+        key: [hitTier, domPen, mtxt ? mtxt.length : 999, Number(r.required_level)] as const,
+      };
+    });
+
+    scored.sort((a, b) => {
+      for (let i = 0; i < a.key.length; i++) {
+        if (a.key[i] !== b.key[i]) return a.key[i] - b.key[i];
+      }
+      return a.row.mod_id.localeCompare(b.row.mod_id);
+    });
+    const ranked = scored.slice(0, limit);
 
     return {
       query,
       expanded_queries: expanded,
       count: ranked.length,
       note: "PoE2 基础打造词缀权重主要在服务端计算，客户端导出的 spawn_weights 仅反映标签匹配资格。",
-      results: ranked.map((r) => this.formatModRow(r)),
+      results: ranked.map(({ row, cleanText }) => this.formatModRow(row, cleanText)),
     };
   }
 
@@ -783,254 +793,246 @@ export class KnowledgeStore {
     const limit = Math.min(1000, Math.max(1, opts.limit ?? 200));
 
     const db = this.open();
-    try {
-      type PoolRow = { item_class: string; bases_json: string; groups_json: string };
-      let row: PoolRow | undefined;
+    type PoolRow = { item_class: string; bases_json: string; groups_json: string };
+    let row: PoolRow | undefined;
+    for (const cand of [target, ...expanded]) {
+      row = db
+        .prepare("SELECT * FROM mod_pools WHERE LOWER(item_class) = LOWER(?) LIMIT 1")
+        .get(cand) as PoolRow | undefined;
+      if (row) break;
+    }
+    if (!row) {
       for (const cand of [target, ...expanded]) {
-        row = db
-          .prepare("SELECT * FROM mod_pools WHERE LOWER(item_class) = LOWER(?) LIMIT 1")
-          .get(cand) as PoolRow | undefined;
-        if (row) break;
-      }
-      if (!row) {
-        for (const cand of [target, ...expanded]) {
-          const bi = db
-            .prepare(
-              "SELECT category FROM entities WHERE entity_type = 'base_item' AND (LOWER(name_en) = LOWER(?) OR canonical_id = ?) LIMIT 1",
-            )
-            .get(cand, cand) as { category: string } | undefined;
-          if (bi) {
-            row = db
-              .prepare("SELECT * FROM mod_pools WHERE LOWER(item_class) = LOWER(?) OR LOWER(item_class) = LOWER(?) LIMIT 1")
-              .get(bi.category, `${bi.category}s`) as PoolRow | undefined;
-            if (row) break;
-          }
-        }
-      }
-      if (!row) {
-        for (const cand of [target, ...expanded]) {
+        const bi = db
+          .prepare(
+            "SELECT category FROM entities WHERE entity_type = 'base_item' AND (LOWER(name_en) = LOWER(?) OR canonical_id = ?) LIMIT 1",
+          )
+          .get(cand, cand) as { category: string } | undefined;
+        if (bi) {
           row = db
-            .prepare("SELECT * FROM mod_pools WHERE LOWER(item_class) LIKE ? LIMIT 1")
-            .get(`%${cand.toLowerCase()}%`) as PoolRow | undefined;
+            .prepare("SELECT * FROM mod_pools WHERE LOWER(item_class) = LOWER(?) OR LOWER(item_class) = LOWER(?) LIMIT 1")
+            .get(bi.category, `${bi.category}s`) as PoolRow | undefined;
           if (row) break;
         }
       }
-      if (!row) {
-        const avail = (
-          db.prepare("SELECT item_class FROM mod_pools ORDER BY item_class").all() as Array<{ item_class: string }>
-        ).map((r) => r.item_class);
-        return { found: false, query: target, available_item_classes: avail };
-      }
-
-      const groupsRaw = JSON.parse(row.groups_json) as Record<
-        string,
-        Record<string, Record<string, Record<string, number>>>
-      >;
-      const bases = JSON.parse(row.bases_json) as string[];
-      const collected = new Map<string, Array<{ mod_id: string; pool_level: number; tag_combo: string }>>();
-      const allModIds = new Set<string>();
-
-      for (const [tagCombo, genMap] of Object.entries(groupsRaw)) {
-        if (!genMap || typeof genMap !== "object") continue;
-        for (const [gtype, modGroups] of Object.entries(genMap)) {
-          if (opts.generationType && gtype !== opts.generationType) continue;
-          if (!modGroups || typeof modGroups !== "object") continue;
-          for (const [gname, modDict] of Object.entries(modGroups)) {
-            if (opts.group && !gname.toLowerCase().includes(opts.group.toLowerCase())) continue;
-            if (!modDict || typeof modDict !== "object") continue;
-            const bk = `${gtype}:${gname}`;
-            const existing = collected.get(bk) ?? [];
-            const seen = new Set(existing.map((x) => x.mod_id));
-            for (const [mid, lvl] of Object.entries(modDict)) {
-              if (!seen.has(mid)) {
-                existing.push({ mod_id: mid, pool_level: Number(lvl), tag_combo: tagCombo });
-                seen.add(mid);
-                allModIds.add(mid);
-              }
-            }
-            collected.set(bk, existing);
-          }
-        }
-      }
-
-      const modDetails = new Map<string, Record<string, unknown>>();
-      const idList = Array.from(allModIds).sort();
-      for (let i = 0; i < idList.length; i += 400) {
-        const chunk = idList.slice(i, i + 400);
-        const ph = chunk.map(() => "?").join(",");
-        const mrows = db
-          .prepare(`SELECT mod_id, name, required_level, stats_json, implicit_tags_json FROM mods WHERE mod_id IN (${ph})`)
-          .all(...chunk) as Array<{
-          mod_id: string;
-          name: string;
-          required_level: number;
-          stats_json: string;
-          implicit_tags_json: string;
-        }>;
-        for (const mr of mrows) {
-          modDetails.set(mr.mod_id, {
-            name: mr.name,
-            required_level: Number(mr.required_level),
-            stats: JSON.parse(mr.stats_json),
-            implicit_tags: JSON.parse(mr.implicit_tags_json),
-          });
-        }
-      }
-
-      const hydrated: Record<string, unknown[]> = {};
-      for (const [bk, items] of Array.from(collected.entries())
-        .sort((a, b) => a[0].localeCompare(b[0]))
-        .slice(0, limit)) {
-        hydrated[bk] = items
-          .sort((a, b) => a.pool_level - b.pool_level)
-          .map((it) => ({ ...it, ...(modDetails.get(it.mod_id) || {}) }));
-      }
-
-      return {
-        found: true,
-        resolved_from: target,
-        item_class: row.item_class,
-        bases_count: bases.length,
-        sample_bases: bases,
-        total_affix_groups: collected.size,
-        returned_affix_groups: Object.keys(hydrated).length,
-        note: "PoE2 基础打造词缀权重主要在服务端计算；此处返回合法词缀组、等阶、需求等级与词缀数值区间。",
-        pools: hydrated,
-      };
-    } finally {
-      db.close();
     }
+    if (!row) {
+      for (const cand of [target, ...expanded]) {
+        row = db
+          .prepare("SELECT * FROM mod_pools WHERE LOWER(item_class) LIKE ? LIMIT 1")
+          .get(`%${cand.toLowerCase()}%`) as PoolRow | undefined;
+        if (row) break;
+      }
+    }
+    if (!row) {
+      const avail = (
+        db.prepare("SELECT item_class FROM mod_pools ORDER BY item_class").all() as Array<{ item_class: string }>
+      ).map((r) => r.item_class);
+      return { found: false, query: target, available_item_classes: avail };
+    }
+
+    const groupsRaw = JSON.parse(row.groups_json) as Record<
+      string,
+      Record<string, Record<string, Record<string, number>>>
+    >;
+    const bases = JSON.parse(row.bases_json) as string[];
+    const collected = new Map<string, Array<{ mod_id: string; pool_level: number; tag_combo: string }>>();
+    const allModIds = new Set<string>();
+
+    for (const [tagCombo, genMap] of Object.entries(groupsRaw)) {
+      if (!genMap || typeof genMap !== "object") continue;
+      for (const [gtype, modGroups] of Object.entries(genMap)) {
+        if (opts.generationType && gtype !== opts.generationType) continue;
+        if (!modGroups || typeof modGroups !== "object") continue;
+        for (const [gname, modDict] of Object.entries(modGroups)) {
+          if (opts.group && !gname.toLowerCase().includes(opts.group.toLowerCase())) continue;
+          if (!modDict || typeof modDict !== "object") continue;
+          const bk = `${gtype}:${gname}`;
+          const existing = collected.get(bk) ?? [];
+          const seen = new Set(existing.map((x) => x.mod_id));
+          for (const [mid, lvl] of Object.entries(modDict)) {
+            if (!seen.has(mid)) {
+              existing.push({ mod_id: mid, pool_level: Number(lvl), tag_combo: tagCombo });
+              seen.add(mid);
+              allModIds.add(mid);
+            }
+          }
+          collected.set(bk, existing);
+        }
+      }
+    }
+
+    const modDetails = new Map<string, Record<string, unknown>>();
+    const idList = Array.from(allModIds).sort();
+    for (let i = 0; i < idList.length; i += 400) {
+      const chunk = idList.slice(i, i + 400);
+      const ph = chunk.map(() => "?").join(",");
+      const mrows = db
+        .prepare(`SELECT mod_id, name, required_level, stats_json, implicit_tags_json FROM mods WHERE mod_id IN (${ph})`)
+        .all(...chunk) as Array<{
+        mod_id: string;
+        name: string;
+        required_level: number;
+        stats_json: string;
+        implicit_tags_json: string;
+      }>;
+      for (const mr of mrows) {
+        modDetails.set(mr.mod_id, {
+          name: mr.name,
+          required_level: Number(mr.required_level),
+          stats: JSON.parse(mr.stats_json),
+          implicit_tags: JSON.parse(mr.implicit_tags_json),
+        });
+      }
+    }
+
+    const hydrated: Record<string, unknown[]> = {};
+    for (const [bk, items] of Array.from(collected.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .slice(0, limit)) {
+      hydrated[bk] = items
+        .sort((a, b) => a.pool_level - b.pool_level)
+        .map((it) => ({ ...it, ...(modDetails.get(it.mod_id) || {}) }));
+    }
+
+    return {
+      found: true,
+      resolved_from: target,
+      item_class: row.item_class,
+      bases_count: bases.length,
+      sample_bases: bases,
+      total_affix_groups: collected.size,
+      returned_affix_groups: Object.keys(hydrated).length,
+      note: "PoE2 基础打造词缀权重主要在服务端计算；此处返回合法词缀组、等阶、需求等级与词缀数值区间。",
+      pools: hydrated,
+    };
   }
 
   getEntityDetail(canonicalId: string, includeRelated = true): Record<string, unknown> | null {
     const db = this.open();
-    try {
-      const row = db.prepare("SELECT * FROM entities WHERE canonical_id = ?").get(canonicalId) as
-        | EntityRow
-        | undefined;
-      if (!row || !row.detail_json) return null;
-      const detail = JSON.parse(row.detail_json) as Record<string, unknown>;
-      const result: Record<string, unknown> = {
-        canonical_id: row.canonical_id,
-        entity_type: row.entity_type,
-        subtype: row.subtype,
-        category: row.category,
-        name_en: row.name_en,
-        name_cn: row.name_cn,
-        name_tw: row.name_tw,
-        summary: row.summary,
-        tags: JSON.parse(row.tags_json),
-        source: row.source,
-        patch_version: row.patch_version,
-        detail,
-      };
-      if (!includeRelated) return result;
+    const row = db.prepare("SELECT * FROM entities WHERE canonical_id = ?").get(canonicalId) as
+      | EntityRow
+      | undefined;
+    if (!row || !row.detail_json) return null;
+    const detail = JSON.parse(row.detail_json) as Record<string, unknown>;
+    const result: Record<string, unknown> = {
+      canonical_id: row.canonical_id,
+      entity_type: row.entity_type,
+      subtype: row.subtype,
+      category: row.category,
+      name_en: row.name_en,
+      name_cn: row.name_cn,
+      name_tw: row.name_tw,
+      summary: row.summary,
+      tags: JSON.parse(row.tags_json),
+      source: row.source,
+      patch_version: row.patch_version,
+      detail,
+    };
+    if (!includeRelated) return result;
 
-      const related: Record<string, unknown> = {};
-      const et = row.entity_type;
+    const related: Record<string, unknown> = {};
+    const et = row.entity_type;
 
-      if (et === "skill_gem") {
-        const granted: unknown[] = [];
-        for (const sid of (Array.isArray(detail.grants_skills) ? detail.grants_skills : []) as string[]) {
-          const sr = db
-            .prepare("SELECT canonical_id, name_en, detail_json FROM entities WHERE canonical_id = ?")
-            .get(`skill:${sid}`) as { canonical_id: string; name_en: string; detail_json: string } | undefined;
-          if (sr) granted.push({ canonical_id: sr.canonical_id, name_en: sr.name_en, detail: JSON.parse(sr.detail_json) });
-        }
-        if (granted.length > 0) related.granted_skills = granted;
-
-        const recs: unknown[] = [];
-        for (const gid of (Array.isArray(detail.recommended_supports) ? detail.recommended_supports : []) as string[]) {
-          const gr = db
-            .prepare("SELECT canonical_id, name_en, subtype, summary FROM entities WHERE canonical_id = ?")
-            .get(`gem:${gid}`);
-          if (gr) recs.push(gr);
-        }
-        if (recs.length > 0) related.recommended_supports = recs;
-      } else if (et === "passive") {
-        const ascId = String(detail.ascendancyId || "");
-        if (ascId) {
-          const ar = db
-            .prepare("SELECT canonical_id, name_en, summary FROM entities WHERE canonical_id = ?")
-            .get(`ascendancy:${ascId}`);
-          if (ar) related.ascendancy = ar;
-        }
-        const refs: Array<[string, string]> = [];
-        for (const id of (Array.isArray(detail.out) ? detail.out : []) as unknown[]) refs.push(["out", String(id)]);
-        for (const id of (Array.isArray(detail.in) ? detail.in : []) as unknown[]) refs.push(["in", String(id)]);
-        for (const c of (Array.isArray(detail.connections) ? detail.connections : []) as Array<Record<string, unknown>>) {
-          if (c && c.to !== undefined && c.to !== null) refs.push(["link", String(c.to)]);
-        }
-        const seen = new Set<string>();
-        const neighbors: unknown[] = [];
-        for (const [dir, rawId] of refs) {
-          const nid = `passive:${rawId}`;
-          if (seen.has(nid)) continue;
-          const nr = db
-            .prepare("SELECT canonical_id, name_en, name_cn, name_tw, subtype, summary FROM entities WHERE canonical_id = ?")
-            .get(nid) as Record<string, unknown> | undefined;
-          if (nr) {
-            seen.add(nid);
-            neighbors.push({ direction: dir, ...nr });
-          }
-        }
-        if (neighbors.length > 0) related.connected_nodes = neighbors;
-      } else if (et === "ascendancy") {
-        const aid = row.canonical_id.split(":", 2)[1];
-        related.ascendancy_nodes = db
-          .prepare(
-            "SELECT canonical_id, name_en, name_cn, name_tw, subtype, summary FROM entities WHERE entity_type = 'passive' AND category = ? ORDER BY subtype, name_en",
-          )
-          .all(aid);
-      } else if (et === "base_item") {
-        const imps = Array.isArray(detail.implicits) ? (detail.implicits as string[]) : [];
-        if (imps.length > 0) {
-          const ph = imps.map(() => "?").join(",");
-          const rows = db
-            .prepare(`SELECT mod_id, name, required_level, stats_json FROM mods WHERE mod_id IN (${ph})`)
-            .all(...imps) as Array<{ mod_id: string; name: string; required_level: number; stats_json: string }>;
-          related.implicits_resolved = rows.map((m) => ({
-            mod_id: m.mod_id,
-            name: m.name,
-            required_level: Number(m.required_level),
-            stats: JSON.parse(m.stats_json),
-          }));
-        }
-      } else if (et === "keyword" || et === "buff") {
-        const lterms = Array.isArray(detail.linked_terms) ? (detail.linked_terms as string[]) : [];
-        const seen = new Set<string>([row.canonical_id]);
-        const linked: unknown[] = [];
-        for (const lt of lterms) {
-          const lr = db
-            .prepare(
-              `SELECT canonical_id, entity_type, name_en, summary FROM entities
-               WHERE entity_type IN ('keyword','buff') AND (LOWER(canonical_id) = LOWER(?) OR LOWER(name_en) = LOWER(?))
-               ORDER BY CASE WHEN entity_type = 'keyword' THEN 0 ELSE 1 END LIMIT 1`,
-            )
-            .get(`keyword:${lt}`, lt) as { canonical_id: string } | undefined;
-          if (lr && !seen.has(lr.canonical_id)) {
-            seen.add(lr.canonical_id);
-            linked.push(lr);
-          }
-        }
-        if (linked.length > 0) related.linked_mechanics = linked;
-      } else if (et === "world_area") {
-        const conns = Array.from(new Set((Array.isArray(detail.connections) ? detail.connections : []).map(String)));
-        const areas: unknown[] = [];
-        for (const cid of conns) {
-          const ar = db
-            .prepare("SELECT canonical_id, name_en, category, summary FROM entities WHERE canonical_id = ?")
-            .get(`area:${cid}`);
-          if (ar) areas.push(ar);
-        }
-        if (areas.length > 0) related.connected_areas = areas;
+    if (et === "skill_gem") {
+      const granted: unknown[] = [];
+      for (const sid of (Array.isArray(detail.grants_skills) ? detail.grants_skills : []) as string[]) {
+        const sr = db
+          .prepare("SELECT canonical_id, name_en, detail_json FROM entities WHERE canonical_id = ?")
+          .get(`skill:${sid}`) as { canonical_id: string; name_en: string; detail_json: string } | undefined;
+        if (sr) granted.push({ canonical_id: sr.canonical_id, name_en: sr.name_en, detail: JSON.parse(sr.detail_json) });
       }
+      if (granted.length > 0) related.granted_skills = granted;
 
-      if (Object.keys(related).length > 0) result.related = related;
-      return result;
-    } finally {
-      db.close();
+      const recs: unknown[] = [];
+      for (const gid of (Array.isArray(detail.recommended_supports) ? detail.recommended_supports : []) as string[]) {
+        const gr = db
+          .prepare("SELECT canonical_id, name_en, subtype, summary FROM entities WHERE canonical_id = ?")
+          .get(`gem:${gid}`);
+        if (gr) recs.push(gr);
+      }
+      if (recs.length > 0) related.recommended_supports = recs;
+    } else if (et === "passive") {
+      const ascId = String(detail.ascendancyId || "");
+      if (ascId) {
+        const ar = db
+          .prepare("SELECT canonical_id, name_en, summary FROM entities WHERE canonical_id = ?")
+          .get(`ascendancy:${ascId}`);
+        if (ar) related.ascendancy = ar;
+      }
+      const refs: Array<[string, string]> = [];
+      for (const id of (Array.isArray(detail.out) ? detail.out : []) as unknown[]) refs.push(["out", String(id)]);
+      for (const id of (Array.isArray(detail.in) ? detail.in : []) as unknown[]) refs.push(["in", String(id)]);
+      for (const c of (Array.isArray(detail.connections) ? detail.connections : []) as Array<Record<string, unknown>>) {
+        if (c && c.to !== undefined && c.to !== null) refs.push(["link", String(c.to)]);
+      }
+      const seen = new Set<string>();
+      const neighbors: unknown[] = [];
+      for (const [dir, rawId] of refs) {
+        const nid = `passive:${rawId}`;
+        if (seen.has(nid)) continue;
+        const nr = db
+          .prepare("SELECT canonical_id, name_en, name_cn, name_tw, subtype, summary FROM entities WHERE canonical_id = ?")
+          .get(nid) as Record<string, unknown> | undefined;
+        if (nr) {
+          seen.add(nid);
+          neighbors.push({ direction: dir, ...nr });
+        }
+      }
+      if (neighbors.length > 0) related.connected_nodes = neighbors;
+    } else if (et === "ascendancy") {
+      const aid = row.canonical_id.split(":", 2)[1];
+      related.ascendancy_nodes = db
+        .prepare(
+          "SELECT canonical_id, name_en, name_cn, name_tw, subtype, summary FROM entities WHERE entity_type = 'passive' AND category = ? ORDER BY subtype, name_en",
+        )
+        .all(aid);
+    } else if (et === "base_item") {
+      const imps = Array.isArray(detail.implicits) ? (detail.implicits as string[]) : [];
+      if (imps.length > 0) {
+        const ph = imps.map(() => "?").join(",");
+        const rows = db
+          .prepare(`SELECT mod_id, name, required_level, stats_json FROM mods WHERE mod_id IN (${ph})`)
+          .all(...imps) as Array<{ mod_id: string; name: string; required_level: number; stats_json: string }>;
+        related.implicits_resolved = rows.map((m) => ({
+          mod_id: m.mod_id,
+          name: m.name,
+          required_level: Number(m.required_level),
+          stats: JSON.parse(m.stats_json),
+        }));
+      }
+    } else if (et === "keyword" || et === "buff") {
+      const lterms = Array.isArray(detail.linked_terms) ? (detail.linked_terms as string[]) : [];
+      const seen = new Set<string>([row.canonical_id]);
+      const linked: unknown[] = [];
+      for (const lt of lterms) {
+        const lr = db
+          .prepare(
+            `SELECT canonical_id, entity_type, name_en, summary FROM entities
+             WHERE entity_type IN ('keyword','buff') AND (LOWER(canonical_id) = LOWER(?) OR LOWER(name_en) = LOWER(?))
+             ORDER BY CASE WHEN entity_type = 'keyword' THEN 0 ELSE 1 END LIMIT 1`,
+          )
+          .get(`keyword:${lt}`, lt) as { canonical_id: string } | undefined;
+        if (lr && !seen.has(lr.canonical_id)) {
+          seen.add(lr.canonical_id);
+          linked.push(lr);
+        }
+      }
+      if (linked.length > 0) related.linked_mechanics = linked;
+    } else if (et === "world_area") {
+      const conns = Array.from(new Set((Array.isArray(detail.connections) ? detail.connections : []).map(String)));
+      const areas: unknown[] = [];
+      for (const cid of conns) {
+        const ar = db
+          .prepare("SELECT canonical_id, name_en, category, summary FROM entities WHERE canonical_id = ?")
+          .get(`area:${cid}`);
+        if (ar) areas.push(ar);
+      }
+      if (areas.length > 0) related.connected_areas = areas;
     }
+
+    if (Object.keys(related).length > 0) result.related = related;
+    return result;
   }
 
   getEntitiesBatch(canonicalIds: string[], includeRelated = false): Record<string, unknown> {
@@ -1048,56 +1050,52 @@ export class KnowledgeStore {
   lookupKeywords(terms: string[]): Record<string, unknown> {
     const results: Record<string, unknown[]> = {};
     const db = this.open();
-    try {
-      for (const raw of Array.from(new Set(terms.map((t) => t.trim()).filter(Boolean)))) {
-        const expanded = this.expandQueries(raw);
-        const exactRows: EntityRow[] = [];
+    for (const raw of Array.from(new Set(terms.map((t) => t.trim()).filter(Boolean)))) {
+      const expanded = this.expandQueries(raw);
+      const exactRows: EntityRow[] = [];
+      for (const sq of expanded) {
+        const rows = db
+          .prepare(
+            `SELECT canonical_id, entity_type, subtype, name_en, summary, detail_json FROM entities
+             WHERE entity_type IN ('keyword', 'buff') AND (LOWER(name_en) = ? OR LOWER(canonical_id) = ?)
+             ORDER BY CASE WHEN entity_type = 'keyword' THEN 0 ELSE 1 END, CASE WHEN subtype = 'hidden' THEN 1 ELSE 0 END, LENGTH(name_en)
+             LIMIT 6`,
+          )
+          .all(sq, `keyword:${sq}`) as unknown as EntityRow[];
+        exactRows.push(...rows);
+      }
+
+      const chosen = exactRows.length > 0 ? exactRows : [];
+      if (chosen.length === 0) {
         for (const sq of expanded) {
           const rows = db
             .prepare(
               `SELECT canonical_id, entity_type, subtype, name_en, summary, detail_json FROM entities
-               WHERE entity_type IN ('keyword', 'buff') AND (LOWER(name_en) = ? OR LOWER(canonical_id) = ?)
+               WHERE entity_type IN ('keyword', 'buff') AND LOWER(name_en) LIKE ?
                ORDER BY CASE WHEN entity_type = 'keyword' THEN 0 ELSE 1 END, CASE WHEN subtype = 'hidden' THEN 1 ELSE 0 END, LENGTH(name_en)
                LIMIT 6`,
             )
-            .all(sq, `keyword:${sq}`) as unknown as EntityRow[];
-          exactRows.push(...rows);
+            .all(`%${sq}%`) as unknown as EntityRow[];
+          chosen.push(...rows);
         }
-
-        const chosen = exactRows.length > 0 ? exactRows : [];
-        if (chosen.length === 0) {
-          for (const sq of expanded) {
-            const rows = db
-              .prepare(
-                `SELECT canonical_id, entity_type, subtype, name_en, summary, detail_json FROM entities
-                 WHERE entity_type IN ('keyword', 'buff') AND LOWER(name_en) LIKE ?
-                 ORDER BY CASE WHEN entity_type = 'keyword' THEN 0 ELSE 1 END, CASE WHEN subtype = 'hidden' THEN 1 ELSE 0 END, LENGTH(name_en)
-                 LIMIT 6`,
-              )
-              .all(`%${sq}%`) as unknown as EntityRow[];
-            chosen.push(...rows);
-          }
-        }
-
-        const seen = new Set<string>();
-        const matches: unknown[] = [];
-        for (const r of chosen) {
-          if (seen.has(r.canonical_id)) continue;
-          seen.add(r.canonical_id);
-          const det = JSON.parse(r.detail_json || "{}") as Record<string, unknown>;
-          matches.push({
-            canonical_id: r.canonical_id,
-            entity_type: r.entity_type,
-            name_en: r.name_en,
-            definition: det.definition_clean || det.description_clean || r.summary,
-            linked_terms: det.linked_terms || [],
-            stats: det.stats || [],
-          });
-        }
-        results[raw] = matches;
       }
-    } finally {
-      db.close();
+
+      const seen = new Set<string>();
+      const matches: unknown[] = [];
+      for (const r of chosen) {
+        if (seen.has(r.canonical_id)) continue;
+        seen.add(r.canonical_id);
+        const det = JSON.parse(r.detail_json || "{}") as Record<string, unknown>;
+        matches.push({
+          canonical_id: r.canonical_id,
+          entity_type: r.entity_type,
+          name_en: r.name_en,
+          definition: det.definition_clean || det.description_clean || r.summary,
+          linked_terms: det.linked_terms || [],
+          stats: det.stats || [],
+        });
+      }
+      results[raw] = matches;
     }
     return { terms: Object.keys(results), results };
   }
@@ -1113,51 +1111,47 @@ export class KnowledgeStore {
     const candidates = new Map<string, WikiRow>();
 
     const db = this.open();
-    try {
-      const whereDt = docType ? " AND doc_type = ?" : "";
-      const dtParams = docType ? [docType] : [];
-      if (expanded.length === 0) {
+    const whereDt = docType ? " AND doc_type = ?" : "";
+    const dtParams = docType ? [docType] : [];
+    if (expanded.length === 0) {
+      const rows = db
+        .prepare(
+          `SELECT doc_id, title, doc_type, summary, sections_json, wiki_url, license
+           FROM wiki_docs WHERE 1=1 ${whereDt} ORDER BY doc_type, title LIMIT ?`,
+        )
+        .all(...dtParams, limit) as unknown as WikiRow[];
+      for (const r of rows) candidates.set(r.doc_id, r);
+    } else {
+      for (const sq of expanded) {
+        const pat = `%${sq}%`;
         const rows = db
           .prepare(
             `SELECT doc_id, title, doc_type, summary, sections_json, wiki_url, license
-             FROM wiki_docs WHERE 1=1 ${whereDt} ORDER BY doc_type, title LIMIT ?`,
+             FROM wiki_docs
+             WHERE (LOWER(title) LIKE ? OR LOWER(sections_json) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(content_text) LIKE ?)
+             ${whereDt} LIMIT 80`,
           )
-          .all(...dtParams, limit) as unknown as WikiRow[];
+          .all(pat, pat, pat, pat, ...dtParams) as unknown as WikiRow[];
         for (const r of rows) candidates.set(r.doc_id, r);
-      } else {
-        for (const sq of expanded) {
-          const pat = `%${sq}%`;
-          const rows = db
-            .prepare(
-              `SELECT doc_id, title, doc_type, summary, sections_json, wiki_url, license
-               FROM wiki_docs
-               WHERE (LOWER(title) LIKE ? OR LOWER(sections_json) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(content_text) LIKE ?)
-               ${whereDt} LIMIT 80`,
-            )
-            .all(pat, pat, pat, pat, ...dtParams) as unknown as WikiRow[];
-          for (const r of rows) candidates.set(r.doc_id, r);
 
-          const ftsQ = buildFtsQuery(sq);
-          if (ftsQ) {
-            try {
-              const frows = db
-                .prepare(
-                  `SELECT w.doc_id, w.title, w.doc_type, w.summary, w.sections_json, w.wiki_url, w.license
-                   FROM wiki_docs_fts f JOIN wiki_docs w ON w.doc_id = f.doc_id
-                   WHERE wiki_docs_fts MATCH ? ${whereDt} LIMIT 80`,
-                )
-                .all(ftsQ, ...dtParams) as unknown as WikiRow[];
-              for (const r of frows) {
-                if (!candidates.has(r.doc_id)) candidates.set(r.doc_id, r);
-              }
-            } catch {
-              // ignore
+        const ftsQ = buildFtsQuery(sq);
+        if (ftsQ) {
+          try {
+            const frows = db
+              .prepare(
+                `SELECT w.doc_id, w.title, w.doc_type, w.summary, w.sections_json, w.wiki_url, w.license
+                 FROM wiki_docs_fts f JOIN wiki_docs w ON w.doc_id = f.doc_id
+                 WHERE wiki_docs_fts MATCH ? ${whereDt} LIMIT 80`,
+              )
+              .all(ftsQ, ...dtParams) as unknown as WikiRow[];
+            for (const r of frows) {
+              if (!candidates.has(r.doc_id)) candidates.set(r.doc_id, r);
             }
+          } catch {
+            // ignore
           }
         }
       }
-    } finally {
-      db.close();
     }
 
     const dtPri: Record<string, number> = {
@@ -1222,58 +1216,54 @@ export class KnowledgeStore {
     const raw = docIdOrTitle.trim();
     if (!raw) return null;
     const db = this.open();
-    try {
-      const row = db
-        .prepare(
-          `SELECT doc_id, title, doc_type, summary, sections_json, content_text, wiki_url, license
-           FROM wiki_docs WHERE doc_id = ? OR LOWER(title) = LOWER(?) OR LOWER(doc_id) = LOWER(?) LIMIT 1`,
-        )
-        .get(raw, raw, `wiki:${raw.replace(/ /g, "_")}`) as WikiRow | undefined;
-      if (!row) return null;
-      let content = row.content_text || "";
-      const sections = JSON.parse(row.sections_json) as string[];
-      let matchedSection: string | null = null;
-      if (section && section.trim()) {
-        const secQ = section.trim().toLowerCase();
-        const headingRe = /^(#{2,5})\s+(.+?)\s*$/gm;
-        const matches = Array.from(content.matchAll(headingRe));
-        for (let i = 0; i < matches.length; i++) {
-          const m = matches[i];
-          if (m[2].toLowerCase().includes(secQ)) {
-            const lvl = m[1].length;
-            const start = m.index ?? 0;
-            let end = content.length;
-            for (let j = i + 1; j < matches.length; j++) {
-              if (matches[j][1].length <= lvl) {
-                end = matches[j].index ?? content.length;
-                break;
-              }
+    const row = db
+      .prepare(
+        `SELECT doc_id, title, doc_type, summary, sections_json, content_text, wiki_url, license
+         FROM wiki_docs WHERE doc_id = ? OR LOWER(title) = LOWER(?) OR LOWER(doc_id) = LOWER(?) LIMIT 1`,
+      )
+      .get(raw, raw, `wiki:${raw.replace(/ /g, "_")}`) as WikiRow | undefined;
+    if (!row) return null;
+    let content = row.content_text || "";
+    const sections = JSON.parse(row.sections_json) as string[];
+    let matchedSection: string | null = null;
+    if (section && section.trim()) {
+      const secQ = section.trim().toLowerCase();
+      const headingRe = /^(#{2,5})\s+(.+?)\s*$/gm;
+      const matches = Array.from(content.matchAll(headingRe));
+      for (let i = 0; i < matches.length; i++) {
+        const m = matches[i];
+        if (m[2].toLowerCase().includes(secQ)) {
+          const lvl = m[1].length;
+          const start = m.index ?? 0;
+          let end = content.length;
+          for (let j = i + 1; j < matches.length; j++) {
+            if (matches[j][1].length <= lvl) {
+              end = matches[j].index ?? content.length;
+              break;
             }
-            content = content.slice(start, end).trim();
-            matchedSection = m[2].trim();
-            break;
           }
+          content = content.slice(start, end).trim();
+          matchedSection = m[2].trim();
+          break;
         }
       }
-      const out: Record<string, unknown> = {
-        doc_id: row.doc_id,
-        title: row.title,
-        doc_type: row.doc_type,
-        summary: row.summary,
-        sections,
-        content_text: content,
-        wiki_url: row.wiki_url,
-        source: "poe2wiki.net",
-        license: row.license,
-      };
-      if (section !== undefined && section !== null) {
-        out.requested_section = section;
-        out.matched_section = matchedSection;
-      }
-      return out;
-    } finally {
-      db.close();
     }
+    const out: Record<string, unknown> = {
+      doc_id: row.doc_id,
+      title: row.title,
+      doc_type: row.doc_type,
+      summary: row.summary,
+      sections,
+      content_text: content,
+      wiki_url: row.wiki_url,
+      source: "poe2wiki.net",
+      license: row.license,
+    };
+    if (section !== undefined && section !== null) {
+      out.requested_section = section;
+      out.matched_section = matchedSection;
+    }
+    return out;
   }
 
   private formatEntitySummary(r: EntityRow): Record<string, unknown> {
@@ -1304,8 +1294,14 @@ export class KnowledgeStore {
     };
   }
 
-  private formatModRow(r: ModRow): Record<string, unknown> {
-    const det = JSON.parse(r.detail_json) as { text?: string };
+  private formatModRow(r: ModRow, precomputedText?: string): Record<string, unknown> {
+    const text =
+      precomputedText !== undefined
+        ? precomputedText
+        : (() => {
+            const det = JSON.parse(r.detail_json) as { text?: string };
+            return det.text ? cleanPoeMarkup(det.text) : "";
+          })();
     const out: Record<string, unknown> = {
       mod_id: r.mod_id,
       name: r.name,
@@ -1317,7 +1313,7 @@ export class KnowledgeStore {
       stats: JSON.parse(r.stats_json),
       spawn_weights: JSON.parse(r.spawn_weights_json),
     };
-    if (det.text) out.text = cleanPoeMarkup(det.text);
+    if (text) out.text = text;
     return out;
   }
 }

@@ -80,53 +80,116 @@ export interface DictItemEntry {
   disc?: string;
 }
 
+type FilterSchemaMap = Record<
+  string,
+  Record<string, { minMax: boolean; input: boolean; optionIds: Set<string> | null }>
+>;
+
 export class TradeDictionary {
   readonly settings: TradeSettings;
   readonly cacheDir: string;
   readonly dbPath: string;
+  readonly seedCacheDir: string;
+  readonly seedDbPath: string;
+  private db: DatabaseSync | null = null;
+  private activeDbPath: string | null = null;
+  private filterSchemaCache: FilterSchemaMap | null = null;
 
   constructor(settings: TradeSettings) {
     this.settings = settings;
     this.cacheDir = settings.dictCacheDir;
     this.dbPath = settings.dictDbPath;
+    this.seedCacheDir = settings.seedDictCacheDir || settings.dictCacheDir;
+    this.seedDbPath = settings.seedDictDbPath || settings.dictDbPath;
+  }
+
+  private resolveDbPath(): string | null {
+    if (fs.existsSync(this.dbPath)) return this.dbPath;
+    if (this.seedDbPath !== this.dbPath && fs.existsSync(this.seedDbPath)) return this.seedDbPath;
+    return null;
+  }
+
+  private resolveRawFile(name: (typeof DATA_ENDPOINTS)[number]): string | null {
+    const writable = path.join(this.cacheDir, `${name}.json`);
+    if (fs.existsSync(writable)) return writable;
+    if (this.seedCacheDir !== this.cacheDir) {
+      const seed = path.join(this.seedCacheDir, `${name}.json`);
+      if (fs.existsSync(seed)) return seed;
+    }
+    return null;
+  }
+
+  close(): void {
+    this.filterSchemaCache = null;
+    this.activeDbPath = null;
+    if (this.db) {
+      try {
+        this.db.close();
+      } catch {
+        // ignore close error
+      }
+      this.db = null;
+    }
   }
 
   private openRead(): DatabaseSync {
     this.ensureBuilt();
-    const db = new DatabaseSync(this.dbPath, { readOnly: true });
+    const target = this.resolveDbPath();
+    if (!target) {
+      throw new Error("国服市集本地字典尚未构建，请先执行同步。");
+    }
+    if (this.db && this.activeDbPath === target) {
+      return this.db;
+    }
+    this.close();
+    const db = new DatabaseSync(target, { readOnly: true });
     db.exec("PRAGMA busy_timeout=5000;");
+    this.db = db;
+    this.activeDbPath = target;
     return db;
   }
 
   rawFilesExist(): boolean {
-    return DATA_ENDPOINTS.every((n) => fs.existsSync(path.join(this.cacheDir, `${n}.json`)));
+    return DATA_ENDPOINTS.every((n) => this.resolveRawFile(n) !== null);
   }
 
   isBuilt(): boolean {
-    if (!fs.existsSync(this.dbPath)) return false;
+    const target = this.resolveDbPath();
+    if (!target) {
+      this.close();
+      return false;
+    }
+    if (this.db && this.activeDbPath === target) {
+      return true;
+    }
+    this.close();
+    let db: DatabaseSync | null = null;
     try {
-      const db = new DatabaseSync(this.dbPath, { readOnly: true });
-      try {
-        const row = db.prepare("SELECT value FROM meta WHERE key = 'built_at'").get();
-        return Boolean(row);
-      } finally {
+      db = new DatabaseSync(target, { readOnly: true });
+      db.exec("PRAGMA busy_timeout=5000;");
+      const row = db.prepare("SELECT value FROM meta WHERE key = 'built_at'").get();
+      if (!row) {
         db.close();
+        return false;
       }
+      this.db = db;
+      this.activeDbPath = target;
+      return true;
     } catch {
+      try {
+        db?.close();
+      } catch {
+        // ignore
+      }
       return false;
     }
   }
 
   getMeta(): Record<string, string> {
-    if (!fs.existsSync(this.dbPath)) return {};
+    if (!this.isBuilt() || !this.db) return {};
     try {
-      const db = new DatabaseSync(this.dbPath, { readOnly: true });
-      try {
-        const rows = db.prepare("SELECT key, value FROM meta").all() as Array<{ key: string; value: string }>;
-        return Object.fromEntries(rows.map((r) => [String(r.key), String(r.value)]));
-      } finally {
-        db.close();
-      }
+      const rows = this.db.prepare("SELECT key, value FROM meta").all() as Array<{ key: string; value: string }>;
+      return Object.fromEntries(rows.map((r) => [String(r.key), String(r.value)]));
     } catch {
       return {};
     }
@@ -147,8 +210,10 @@ export class TradeDictionary {
 
     for (const name of DATA_ENDPOINTS) {
       const target = path.join(this.cacheDir, `${name}.json`);
+      const existing = this.resolveRawFile(name);
       const isFresh =
-        fs.existsSync(target) && now - fs.statSync(target).mtimeMs / 1000 < this.settings.dictTtlSeconds;
+        existing !== null &&
+        now - fs.statSync(existing).mtimeMs / 1000 < this.settings.dictTtlSeconds;
       if (isFresh && !force) {
         skipped.push(name);
         continue;
@@ -171,7 +236,7 @@ export class TradeDictionary {
     return {
       downloaded,
       skipped_fresh: skipped,
-      db_path: this.dbPath,
+      db_path: this.activeDbPath ?? this.dbPath,
       counts,
       meta: this.getMeta(),
     };
@@ -179,14 +244,16 @@ export class TradeDictionary {
 
   rebuildFromCache(): Record<string, number> {
     if (!this.rawFilesExist()) {
-      const missing = DATA_ENDPOINTS.filter((n) => !fs.existsSync(path.join(this.cacheDir, `${n}.json`)));
+      const missing = DATA_ENDPOINTS.filter((n) => this.resolveRawFile(n) === null);
       throw new Error(`缺少本地静态字典文件: ${missing.join(", ")}，请先执行同步。`);
     }
 
-    const readJson = (name: string) =>
-      JSON.parse(fs.readFileSync(path.join(this.cacheDir, `${name}.json`), "utf8")) as {
+    const readJson = (name: (typeof DATA_ENDPOINTS)[number]) => {
+      const filePath = this.resolveRawFile(name)!;
+      return JSON.parse(fs.readFileSync(filePath, "utf8")) as {
         result?: Array<Record<string, unknown>>;
       };
+    };
 
     const leaguesData = readJson("leagues");
     const filtersData = readJson("filters");
@@ -347,7 +414,10 @@ export class TradeDictionary {
       }
 
       const now = Date.now() / 1000;
-      const mtimes = DATA_ENDPOINTS.map((n) => fs.statSync(path.join(this.cacheDir, `${n}.json`)).mtimeMs / 1000);
+      const mtimes = DATA_ENDPOINTS.map((n) => {
+        const filePath = this.resolveRawFile(n);
+        return filePath ? fs.statSync(filePath).mtimeMs / 1000 : now;
+      });
       const syncedAt = Math.max(...mtimes, now);
 
       counts = {
@@ -367,10 +437,15 @@ export class TradeDictionary {
         insMeta.run(k, v);
       }
       db.exec("COMMIT");
-    } finally {
+    } catch (err) {
       db.close();
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      throw err;
     }
+    db.close();
 
+    // Release any open read handle before atomic replace (required on Windows)
+    this.close();
     fs.renameSync(tmpPath, this.dbPath);
     return counts;
   }
@@ -386,34 +461,22 @@ export class TradeDictionary {
 
   listLeagues(): Array<{ id: string; realm: string; text: string }> {
     const db = this.openRead();
-    try {
-      return db.prepare("SELECT id, realm, text FROM leagues ORDER BY rowid").all() as Array<{
-        id: string;
-        realm: string;
-        text: string;
-      }>;
-    } finally {
-      db.close();
-    }
+    return db.prepare("SELECT id, realm, text FROM leagues ORDER BY rowid").all() as Array<{
+      id: string;
+      realm: string;
+      text: string;
+    }>;
   }
 
   hasLeague(league: string): boolean {
     const db = this.openRead();
-    try {
-      return Boolean(db.prepare("SELECT 1 FROM leagues WHERE id = ? OR text = ?").get(league, league));
-    } finally {
-      db.close();
-    }
+    return Boolean(db.prepare("SELECT 1 FROM leagues WHERE id = ? OR text = ?").get(league, league));
   }
 
   getStatById(statId: string): StatEntry | null {
     const db = this.openRead();
-    try {
-      const row = db.prepare("SELECT * FROM stats WHERE id = ?").get(statId) as StatRow | undefined;
-      return row ? this.formatStat(row) : null;
-    } finally {
-      db.close();
-    }
+    const row = db.prepare("SELECT * FROM stats WHERE id = ?").get(statId) as StatRow | undefined;
+    return row ? this.formatStat(row) : null;
   }
 
   searchStats(query: string, opts: { group?: string | null; limit?: number } = {}): StatEntry[] {
@@ -434,50 +497,46 @@ export class TradeDictionary {
 
     const candidates = new Map<string, StatEntry>();
     const db = this.openRead();
-    try {
-      const exact = db.prepare("SELECT * FROM stats WHERE id = ?").get(query.trim()) as StatRow | undefined;
-      if (exact && (!group || exact.group_id === group)) {
-        return [this.formatStat(exact)];
+    const exact = db.prepare("SELECT * FROM stats WHERE id = ?").get(query.trim()) as StatRow | undefined;
+    if (exact && (!group || exact.group_id === group)) {
+      return [this.formatStat(exact)];
+    }
+
+    for (const sq of searchQueries) {
+      const rows = (
+        group
+          ? db.prepare("SELECT * FROM stats WHERE norm_text LIKE ? AND group_id = ? LIMIT 120").all(`%${sq}%`, group)
+          : db.prepare("SELECT * FROM stats WHERE norm_text LIKE ? LIMIT 120").all(`%${sq}%`)
+      ) as unknown as StatRow[];
+      for (const r of rows) {
+        if (!candidates.has(r.id)) candidates.set(r.id, this.formatStat(r));
       }
 
-      for (const sq of searchQueries) {
-        const rows = (
-          group
-            ? db.prepare("SELECT * FROM stats WHERE norm_text LIKE ? AND group_id = ? LIMIT 120").all(`%${sq}%`, group)
-            : db.prepare("SELECT * FROM stats WHERE norm_text LIKE ? LIMIT 120").all(`%${sq}%`)
-        ) as unknown as StatRow[];
-        for (const r of rows) {
-          if (!candidates.has(r.id)) candidates.set(r.id, this.formatStat(r));
-        }
-
-        const ftsQ = buildFtsQuery(sq);
-        if (ftsQ) {
-          try {
-            const frows = (
-              group
-                ? db
-                    .prepare(
-                      `SELECT s.* FROM stats_fts f JOIN stats s ON s.id = f.id
-                       WHERE stats_fts MATCH ? AND s.group_id = ? LIMIT 120`,
-                    )
-                    .all(ftsQ, group)
-                : db
-                    .prepare(
-                      `SELECT s.* FROM stats_fts f JOIN stats s ON s.id = f.id
-                       WHERE stats_fts MATCH ? LIMIT 120`,
-                    )
-                    .all(ftsQ)
-            ) as unknown as StatRow[];
-            for (const r of frows) {
-              if (!candidates.has(r.id)) candidates.set(r.id, this.formatStat(r));
-            }
-          } catch {
-            // ignore FTS syntax edge case
+      const ftsQ = buildFtsQuery(sq);
+      if (ftsQ) {
+        try {
+          const frows = (
+            group
+              ? db
+                  .prepare(
+                    `SELECT s.* FROM stats_fts f JOIN stats s ON s.id = f.id
+                     WHERE stats_fts MATCH ? AND s.group_id = ? LIMIT 120`,
+                  )
+                  .all(ftsQ, group)
+              : db
+                  .prepare(
+                    `SELECT s.* FROM stats_fts f JOIN stats s ON s.id = f.id
+                     WHERE stats_fts MATCH ? LIMIT 120`,
+                  )
+                  .all(ftsQ)
+          ) as unknown as StatRow[];
+          for (const r of frows) {
+            if (!candidates.has(r.id)) candidates.set(r.id, this.formatStat(r));
           }
+        } catch {
+          // ignore FTS syntax edge case
         }
       }
-    } finally {
-      db.close();
     }
 
     const qTermSets = searchQueries.map((sq) => sq.split(/\s+/).filter(Boolean));
@@ -524,45 +583,41 @@ export class TradeDictionary {
 
     const candidates = new Map<number, DictItemEntry>();
     const db = this.openRead();
-    try {
-      const where: string[] = ["norm_text LIKE ?"];
-      const params: Array<string | number> = [`%${q}%`];
-      if (category) {
-        where.push("category_id = ?");
-        params.push(category);
-      }
-      if (uniqueOnly) where.push("is_unique = 1");
-      const rows = db
-        .prepare(`SELECT rowid, * FROM items WHERE ${where.join(" AND ")} LIMIT 120`)
-        .all(...params) as unknown as ItemRow[];
-      for (const r of rows) candidates.set(Number(r.rowid), this.formatItem(r));
+    const where: string[] = ["norm_text LIKE ?"];
+    const params: Array<string | number> = [`%${q}%`];
+    if (category) {
+      where.push("category_id = ?");
+      params.push(category);
+    }
+    if (uniqueOnly) where.push("is_unique = 1");
+    const rows = db
+      .prepare(`SELECT rowid, * FROM items WHERE ${where.join(" AND ")} LIMIT 120`)
+      .all(...params) as unknown as ItemRow[];
+    for (const r of rows) candidates.set(Number(r.rowid), this.formatItem(r));
 
-      const ftsQ = buildFtsQuery(q);
-      if (ftsQ) {
-        try {
-          const fwhere: string[] = ["items_fts MATCH ?"];
-          const fparams: Array<string | number> = [ftsQ];
-          if (category) {
-            fwhere.push("i.category_id = ?");
-            fparams.push(category);
-          }
-          if (uniqueOnly) fwhere.push("i.is_unique = 1");
-          const frows = db
-            .prepare(
-              `SELECT i.rowid, i.* FROM items_fts f
-               JOIN items i ON i.rowid = CAST(f.item_rowid AS INTEGER)
-               WHERE ${fwhere.join(" AND ")} LIMIT 120`,
-            )
-            .all(...fparams) as unknown as ItemRow[];
-          for (const r of frows) {
-            if (!candidates.has(Number(r.rowid))) candidates.set(Number(r.rowid), this.formatItem(r));
-          }
-        } catch {
-          // ignore
+    const ftsQ = buildFtsQuery(q);
+    if (ftsQ) {
+      try {
+        const fwhere: string[] = ["items_fts MATCH ?"];
+        const fparams: Array<string | number> = [ftsQ];
+        if (category) {
+          fwhere.push("i.category_id = ?");
+          fparams.push(category);
         }
+        if (uniqueOnly) fwhere.push("i.is_unique = 1");
+        const frows = db
+          .prepare(
+            `SELECT i.rowid, i.* FROM items_fts f
+             JOIN items i ON i.rowid = CAST(f.item_rowid AS INTEGER)
+             WHERE ${fwhere.join(" AND ")} LIMIT 120`,
+          )
+          .all(...fparams) as unknown as ItemRow[];
+        for (const r of frows) {
+          if (!candidates.has(Number(r.rowid))) candidates.set(Number(r.rowid), this.formatItem(r));
+        }
+      } catch {
+        // ignore
       }
-    } finally {
-      db.close();
     }
 
     return Array.from(candidates.values())
@@ -596,109 +651,93 @@ export class TradeDictionary {
 
   hasItem(opts: { itemType?: string | null; itemName?: string | null }): boolean {
     const db = this.openRead();
-    try {
-      if (opts.itemName && opts.itemType) {
-        return Boolean(
-          db
-            .prepare("SELECT 1 FROM items WHERE name = ? AND type = ? LIMIT 1")
-            .get(opts.itemName, opts.itemType),
-        );
-      }
-      if (opts.itemName) {
-        return Boolean(db.prepare("SELECT 1 FROM items WHERE name = ? LIMIT 1").get(opts.itemName));
-      }
-      if (opts.itemType) {
-        return Boolean(db.prepare("SELECT 1 FROM items WHERE type = ? LIMIT 1").get(opts.itemType));
-      }
-      return false;
-    } finally {
-      db.close();
+    if (opts.itemName && opts.itemType) {
+      return Boolean(
+        db
+          .prepare("SELECT 1 FROM items WHERE name = ? AND type = ? LIMIT 1")
+          .get(opts.itemName, opts.itemType),
+      );
     }
+    if (opts.itemName) {
+      return Boolean(db.prepare("SELECT 1 FROM items WHERE name = ? LIMIT 1").get(opts.itemName));
+    }
+    if (opts.itemType) {
+      return Boolean(db.prepare("SELECT 1 FROM items WHERE type = ? LIMIT 1").get(opts.itemType));
+    }
+    return false;
   }
 
   getFilters(section?: string | null): Record<string, Array<Record<string, unknown>>> {
     const db = this.openRead();
-    try {
-      type FRow = {
-        section_id: string;
-        field_id: string;
-        text: string | null;
-        has_minmax: number;
-        has_input: number;
-        options_json: string | null;
-      };
-      const rows = (
-        section
-          ? db
-              .prepare(
-                "SELECT section_id, field_id, text, has_minmax, has_input, options_json FROM filter_fields WHERE section_id = ? ORDER BY rowid",
-              )
-              .all(section)
-          : db
-              .prepare(
-                "SELECT section_id, field_id, text, has_minmax, has_input, options_json FROM filter_fields ORDER BY rowid",
-              )
-              .all()
-      ) as unknown as FRow[];
+    type FRow = {
+      section_id: string;
+      field_id: string;
+      text: string | null;
+      has_minmax: number;
+      has_input: number;
+      options_json: string | null;
+    };
+    const rows = (
+      section
+        ? db
+            .prepare(
+              "SELECT section_id, field_id, text, has_minmax, has_input, options_json FROM filter_fields WHERE section_id = ? ORDER BY rowid",
+            )
+            .all(section)
+        : db
+            .prepare(
+              "SELECT section_id, field_id, text, has_minmax, has_input, options_json FROM filter_fields ORDER BY rowid",
+            )
+            .all()
+    ) as unknown as FRow[];
 
-      const grouped: Record<string, Array<Record<string, unknown>>> = {};
-      for (const r of rows) {
-        const field: Record<string, unknown> = {
-          id: r.field_id,
-          text: r.text,
-          minMax: Boolean(r.has_minmax),
-          input: Boolean(r.has_input),
-        };
-        if (r.options_json) {
-          const opts = JSON.parse(r.options_json) as Array<{ id?: unknown; text?: unknown }>;
-          field.options = opts
-            .filter((o) => o.id !== null && o.id !== undefined)
-            .map((o) => ({ id: o.id, text: o.text }));
-        }
-        (grouped[r.section_id] ??= []).push(field);
+    const grouped: Record<string, Array<Record<string, unknown>>> = {};
+    for (const r of rows) {
+      const field: Record<string, unknown> = {
+        id: r.field_id,
+        text: r.text,
+        minMax: Boolean(r.has_minmax),
+        input: Boolean(r.has_input),
+      };
+      if (r.options_json) {
+        const opts = JSON.parse(r.options_json) as Array<{ id?: unknown; text?: unknown }>;
+        field.options = opts
+          .filter((o) => o.id !== null && o.id !== undefined)
+          .map((o) => ({ id: o.id, text: o.text }));
       }
-      return grouped;
-    } finally {
-      db.close();
+      (grouped[r.section_id] ??= []).push(field);
     }
+    return grouped;
   }
 
-  getFilterSchemaMap(): Record<
-    string,
-    Record<string, { minMax: boolean; input: boolean; optionIds: Set<string> | null }>
-  > {
+  getFilterSchemaMap(): FilterSchemaMap {
     const db = this.openRead();
-    try {
-      const rows = db
-        .prepare("SELECT section_id, field_id, has_minmax, has_input, options_json FROM filter_fields")
-        .all() as Array<{
-        section_id: string;
-        field_id: string;
-        has_minmax: number;
-        has_input: number;
-        options_json: string | null;
-      }>;
-      const result: Record<
-        string,
-        Record<string, { minMax: boolean; input: boolean; optionIds: Set<string> | null }>
-      > = {};
-      for (const r of rows) {
-        let optionIds: Set<string> | null = null;
-        if (r.options_json) {
-          const raw = JSON.parse(r.options_json) as Array<{ id?: unknown }>;
-          optionIds = new Set(
-            raw.filter((o) => o.id !== null && o.id !== undefined).map((o) => String(o.id)),
-          );
-        }
-        (result[r.section_id] ??= {})[r.field_id] = {
-          minMax: Boolean(r.has_minmax),
-          input: Boolean(r.has_input),
-          optionIds,
-        };
+    if (this.filterSchemaCache) return this.filterSchemaCache;
+    const rows = db
+      .prepare("SELECT section_id, field_id, has_minmax, has_input, options_json FROM filter_fields")
+      .all() as Array<{
+      section_id: string;
+      field_id: string;
+      has_minmax: number;
+      has_input: number;
+      options_json: string | null;
+    }>;
+    const result: FilterSchemaMap = {};
+    for (const r of rows) {
+      let optionIds: Set<string> | null = null;
+      if (r.options_json) {
+        const raw = JSON.parse(r.options_json) as Array<{ id?: unknown }>;
+        optionIds = new Set(
+          raw.filter((o) => o.id !== null && o.id !== undefined).map((o) => String(o.id)),
+        );
       }
-      return result;
-    } finally {
-      db.close();
+      (result[r.section_id] ??= {})[r.field_id] = {
+        minMax: Boolean(r.has_minmax),
+        input: Boolean(r.has_input),
+        optionIds,
+      };
     }
+    this.filterSchemaCache = result;
+    return result;
   }
 }

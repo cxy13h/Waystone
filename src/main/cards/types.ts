@@ -1,9 +1,5 @@
 import type { z } from 'zod';
-import type { NormalizedCard, Poe2MarketGridPayload } from '../../shared/card-schemas';
-
-export interface CardRenderContext {
-  marketSnapshots: Map<string, Poe2MarketGridPayload>;
-}
+import type { NormalizedCard } from '../../shared/card-schemas';
 
 export interface CardResolveResult {
   ok: boolean;
@@ -16,5 +12,5 @@ export interface CardTemplate {
   cardType: string;
   description: string;
   inputSchema: z.ZodTypeAny;
-  resolve: (input: unknown, ctx: CardRenderContext) => CardResolveResult;
+  resolve: (input: unknown) => CardResolveResult;
 }

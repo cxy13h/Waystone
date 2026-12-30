@@ -1,9 +1,5 @@
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { isStepCount, streamText, type ModelMessage } from 'ai';
-import {
-  summarizeCardForContext,
-  type Poe2MarketGridPayload,
-} from '../shared/card-schemas';
 import type {
   CardBlock,
   ChatMessage,
@@ -44,6 +40,32 @@ function asRecord(v: unknown): Record<string, unknown> {
   return {};
 }
 
+type AssistantContent = Exclude<Extract<ModelMessage, { role: 'assistant' }>['content'], string>;
+type AssistantTextPart = Extract<AssistantContent[number], { type: 'text' }>;
+type ToolCallPart = Extract<AssistantContent[number], { type: 'tool-call' }>;
+type ToolContent = Extract<ModelMessage, { role: 'tool' }>['content'];
+type ToolResultPart = Extract<ToolContent[number], { type: 'tool-result' }>;
+
+function normalizeToolOutput(blk: ToolCallBlock): ToolResultPart['output'] {
+  if (blk.output !== undefined) {
+    if (typeof blk.output === 'string') {
+      return { type: 'text', value: blk.output };
+    }
+    try {
+      const cloned = JSON.parse(JSON.stringify(blk.output));
+      if (cloned !== undefined) {
+        return { type: 'json', value: cloned };
+      }
+    } catch {
+      return { type: 'text', value: String(blk.output) };
+    }
+  }
+  return {
+    type: 'error-text',
+    value: blk.errorText || '工具调用未返回结果',
+  };
+}
+
 function buildModelMessages(conv: Conversation, excludeLastAssistantId?: string): ModelMessage[] {
   const result: ModelMessage[] = [];
   for (const msg of conv.messages) {
@@ -76,18 +98,62 @@ function buildModelMessages(conv: Conversation, excludeLastAssistantId?: string)
       continue;
     }
 
-    const parts: string[] = [];
+    // Replay full assistant text + paired tool-call / tool-result history in order.
+    // Reasoning, UI-only card mirrors, error/cancelled banners, and incomplete calls are excluded.
+    let pendingAssistant: AssistantContent = [];
+    let pendingToolResults: ToolContent = [];
+
+    const flushPending = () => {
+      if (pendingToolResults.length > 0) {
+        if (pendingAssistant.length > 0) {
+          result.push({ role: 'assistant', content: pendingAssistant });
+        }
+        result.push({ role: 'tool', content: pendingToolResults });
+      } else if (pendingAssistant.length > 0) {
+        const merged = pendingAssistant
+          .filter((p): p is AssistantTextPart => p.type === 'text')
+          .map((p) => p.text)
+          .join('\n\n')
+          .trim();
+        if (merged) {
+          result.push({ role: 'assistant', content: merged });
+        }
+      }
+      pendingAssistant = [];
+      pendingToolResults = [];
+    };
+
     for (const blk of msg.blocks) {
-      if (blk.type === 'text' && blk.text.trim()) {
-        parts.push(blk.text.trim());
-      } else if (blk.type === 'card') {
-        parts.push(summarizeCardForContext(blk.card));
+      if (blk.type === 'text') {
+        if (!blk.text.trim()) continue;
+        if (pendingToolResults.length > 0) {
+          flushPending();
+        }
+        pendingAssistant.push({ type: 'text', text: blk.text });
+      } else if (blk.type === 'tool_call') {
+        const isSettled =
+          (blk.status === 'success' || blk.status === 'error') &&
+          (blk.output !== undefined || Boolean(blk.errorText));
+        if (!isSettled || !blk.toolCallId || !blk.toolName) continue;
+
+        const callPart: ToolCallPart = {
+          type: 'tool-call',
+          toolCallId: blk.toolCallId,
+          toolName: blk.toolName,
+          input: blk.input ?? {},
+        };
+        const resultPart: ToolResultPart = {
+          type: 'tool-result',
+          toolCallId: blk.toolCallId,
+          toolName: blk.toolName,
+          output: normalizeToolOutput(blk),
+        };
+        pendingAssistant.push(callPart);
+        pendingToolResults.push(resultPart);
       }
     }
-    const merged = parts.join('\n\n').trim();
-    if (merged) {
-      result.push({ role: 'assistant', content: merged });
-    }
+
+    flushPending();
   }
   return result;
 }
@@ -333,19 +399,13 @@ export class AgentEngine {
 
       const messages = buildModelMessages(conv, assistantMsg.id);
 
-      const marketSnapshots = new Map<string, Poe2MarketGridPayload>();
-
       const poe2Tools = this.poe2.createTools({
         defaultLeague: cfg.defaultLeague,
-        marketSnapshots,
       });
 
-      const renderCardTool = buildRenderCardTool(
-        { marketSnapshots },
-        (toolCallId, block) => {
-          pendingCardsByCallId.set(toolCallId, block);
-        }
-      );
+      const renderCardTool = buildRenderCardTool((toolCallId, block) => {
+        pendingCardsByCallId.set(toolCallId, block);
+      });
 
       const result = streamText({
         model: provider.chatModel(cfg.model),

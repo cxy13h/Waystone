@@ -21,7 +21,9 @@ import {
   formatPriceType,
   formatRelativeTime,
   formatSellerPresence,
+  getCurrencySortRank,
   getRarityTheme,
+  normalizeCurrencyKey,
   splitModTier,
 } from '../../utils/poeFormat';
 
@@ -434,10 +436,35 @@ export const Poe2MarketGridCard: React.FC<Poe2MarketGridCardProps> = React.memo(
     [payload.items]
   );
 
+  const hasMultipleCurrencies = useMemo(() => {
+    const keys = new Set<string>();
+    for (const item of payload.items) {
+      if (item.price.amount !== null && item.price.currency) {
+        keys.add(normalizeCurrencyKey(item.price.currency));
+      }
+    }
+    return keys.size > 1;
+  }, [payload.items]);
+
   const sortedItems = useMemo(() => {
     const arr = payload.items.map((item, idx) => ({ item, rank: idx + 1 }));
     if (sortBy === 'price') {
-      arr.sort((a, b) => (a.item.price.amount ?? Infinity) - (b.item.price.amount ?? Infinity));
+      arr.sort((a, b) => {
+        const aPriced = a.item.price.amount !== null && Boolean(a.item.price.currency);
+        const bPriced = b.item.price.amount !== null && Boolean(b.item.price.currency);
+        if (aPriced !== bPriced) return aPriced ? -1 : 1;
+        if (!aPriced && !bPriced) return a.rank - b.rank;
+
+        const aCurr = normalizeCurrencyKey(a.item.price.currency);
+        const bCurr = normalizeCurrencyKey(b.item.price.currency);
+        if (aCurr !== bCurr) {
+          const rankDiff = getCurrencySortRank(aCurr) - getCurrencySortRank(bCurr);
+          if (rankDiff !== 0) return rankDiff;
+          return aCurr.localeCompare(bCurr);
+        }
+        const amtDiff = (a.item.price.amount ?? Infinity) - (b.item.price.amount ?? Infinity);
+        return amtDiff !== 0 ? amtDiff : a.rank - b.rank;
+      });
     } else if (sortBy === 'dps') {
       arr.sort((a, b) => (b.item.metrics?.totalDPS ?? 0) - (a.item.metrics?.totalDPS ?? 0));
     } else if (sortBy === 'res') {
@@ -450,6 +477,18 @@ export const Poe2MarketGridCard: React.FC<Poe2MarketGridCardProps> = React.memo(
     }
     return arr;
   }, [payload.items, sortBy]);
+
+  const currencyCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const { item } of sortedItems) {
+      const key =
+        item.price.amount !== null && item.price.currency
+          ? normalizeCurrencyKey(item.price.currency)
+          : '__unpriced__';
+      map.set(key, (map.get(key) ?? 0) + 1);
+    }
+    return map;
+  }, [sortedItems]);
 
   if (!payload.items || payload.items.length === 0) return null;
 
@@ -489,9 +528,22 @@ export const Poe2MarketGridCard: React.FC<Poe2MarketGridCardProps> = React.memo(
                     key={k}
                     type="button"
                     className={sortBy === k ? 'active' : ''}
+                    title={
+                      k === 'price' && hasMultipleCurrencies
+                        ? '多币种时按币种分组，组内按金额升序'
+                        : undefined
+                    }
                     onClick={() => setSortBy(k)}
                   >
-                    {k === 'default' ? '默认' : k === 'price' ? '价格' : k === 'dps' ? 'DPS' : '抗性'}
+                    {k === 'default'
+                      ? '默认'
+                      : k === 'price'
+                        ? hasMultipleCurrencies
+                          ? '价格(分币种)'
+                          : '价格'
+                        : k === 'dps'
+                          ? 'DPS'
+                          : '抗性'}
                   </button>
                 )
               )}
@@ -512,14 +564,37 @@ export const Poe2MarketGridCard: React.FC<Poe2MarketGridCardProps> = React.memo(
       </div>
 
       <div className="mk-list">
-        {visible.map(({ item, rank }, idx) => (
-          <MarketItemCard
-            key={item.id || `${payload.queryId || 'm'}_${idx}`}
-            item={item}
-            rank={rank}
-            queryId={payload.queryId}
-          />
-        ))}
+        {visible.map(({ item, rank }, idx) => {
+          const groupKey =
+            item.price.amount !== null && item.price.currency
+              ? normalizeCurrencyKey(item.price.currency)
+              : '__unpriced__';
+          const prevItem = idx > 0 ? visible[idx - 1].item : null;
+          const prevGroupKey =
+            prevItem && prevItem.price.amount !== null && prevItem.price.currency
+              ? normalizeCurrencyKey(prevItem.price.currency)
+              : prevItem
+                ? '__unpriced__'
+                : null;
+          const showGroupHeader =
+            sortBy === 'price' && hasMultipleCurrencies && groupKey !== prevGroupKey;
+          const groupLabel =
+            groupKey === '__unpriced__'
+              ? '未标价'
+              : formatCurrency(item.price.currency).name;
+
+          return (
+            <React.Fragment key={item.id || `${payload.queryId || 'm'}_${idx}`}>
+              {showGroupHeader && (
+                <div className="mk-group-label">
+                  <span>{groupLabel}</span>
+                  <span className="mk-group-count">{currencyCounts.get(groupKey) ?? 0} 件</span>
+                </div>
+              )}
+              <MarketItemCard item={item} rank={rank} queryId={payload.queryId} />
+            </React.Fragment>
+          );
+        })}
       </div>
 
       {remaining > 0 && (
