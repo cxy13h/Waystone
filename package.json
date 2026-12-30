@@ -11,7 +11,46 @@
     "build": "node scripts/build-main.mjs && vite build",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.main.json",
     "dev": "node scripts/dev.mjs",
-    "start": "npm run build && electron ."
+    "start": "npm run build && electron .",
+    "pack:win": "npm run build && electron-builder --win zip"
+  },
+  "build": {
+    "appId": "com.cxy13h.waystone",
+    "productName": "Waystone",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "data/poe2_knowledge.sqlite",
+        "to": "data/poe2_knowledge.sqlite"
+      },
+      {
+        "from": "data/trade2_dict.sqlite",
+        "to": "data/trade2_dict.sqlite"
+      },
+      {
+        "from": "data/trade2_cache",
+        "to": "data/trade2_cache"
+      }
+    ],
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        "zip"
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "${productName}-${version}-win-${arch}.${ext}"
+    }
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.112",
