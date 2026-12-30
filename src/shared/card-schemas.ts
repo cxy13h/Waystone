@@ -2,111 +2,47 @@ import { z } from 'zod';
 
 export type CardType = 'poe2_market_grid';
 
-export const Poe2ModDetailSchema = z.object({
-  group: z.enum(['enchant', 'implicit', 'rune', 'fractured', 'explicit', 'crafted', 'desecrated']),
-  text: z.string(),
-  tiers: z.array(z.string()).optional(),
-  names: z.array(z.string()).optional(),
-});
-
-export const Poe2MarketMetricsSchema = z.object({
-  totalDPS: z.number().optional(),
-  pDPS: z.number().optional(),
-  eDPS: z.number().optional(),
-  cDPS: z.number().optional(),
-  aps: z.number().optional(),
-  critChance: z.number().optional(),
-  blockChance: z.number().optional(),
-  armour: z.number().optional(),
-  evasion: z.number().optional(),
-  energyShield: z.number().optional(),
-  ward: z.number().optional(),
-  total_ele_res: z.number().optional(),
-  fire_res: z.number().optional(),
-  cold_res: z.number().optional(),
-  lightning_res: z.number().optional(),
-  chaos_res: z.number().optional(),
-  prefixes: z.number().optional(),
-  suffixes: z.number().optional(),
-});
-
-export const Poe2PriceSummaryEntrySchema = z.object({
-  count: z.number(),
-  min: z.number(),
-  median: z.number(),
-  max: z.number(),
-});
-
-export const Poe2MarketItemInputSchema = z.object({
-  id: z.string().nullable().optional(),
-  name: z.string().optional(),
-  type_line: z.string().describe('装备底材或类型行名称'),
-  rarity: z.string().nullable().optional(),
-  ilvl: z.number().nullable().optional(),
-  quality: z.number().nullable().optional(),
-  icon: z.string().nullable().optional(),
-  corrupted: z.boolean().optional(),
-  sanctified: z.boolean().optional(),
-  duplicated: z.boolean().optional(),
-  split: z.boolean().optional(),
-  identified: z.boolean().optional(),
-  rune_sockets: z.number().optional(),
-  price: z
-    .object({
-      type: z.string().nullable().optional(),
-      amount: z.number().nullable().optional(),
-      currency: z.string().nullable().optional(),
-      text: z.string().optional(),
-    })
-    .optional(),
-  seller: z
-    .object({
-      account: z.string().nullable().optional(),
-      online: z.boolean().optional(),
-      status: z.string().nullable().optional(),
-      method: z.string().nullable().optional(),
-      indexed: z.string().nullable().optional(),
-      gold_fee: z.number().optional(),
-      stash: z
-        .object({
-          name: z.string().optional(),
-          x: z.number().optional(),
-          y: z.number().optional(),
-        })
-        .optional(),
-    })
-    .optional(),
-  hideout_token: z.string().optional(),
-  whisper_token: z.string().optional(),
-  whisper: z.string().optional(),
-  note: z.string().optional(),
-  properties: z.array(z.string()).optional(),
-  requirements: z.array(z.string()).optional(),
-  granted_skills: z.array(z.string()).optional(),
-  socketed_items: z.array(z.string()).optional(),
-  flavour_text: z.array(z.string()).optional(),
-  mods: z.record(z.string(), z.array(z.string())).optional(),
-  mod_details: z.array(Poe2ModDetailSchema).optional(),
-  metrics: Poe2MarketMetricsSchema.optional(),
-});
-
 export const Poe2MarketCardInputSchema = z.object({
-  title: z.string().optional().describe('可选卡片组标题，默认使用赛季名'),
-  league: z.string().describe('赛季名称，例如 瓦尔克拉斯征服者'),
-  queryId: z.string().nullable().optional().describe('可选，来源市集查询 ID（用于刷新交互凭证）'),
-  total: z.number().optional().describe('可选，市集总匹配件数；缺省为 items.length'),
-  fetchedAt: z.string().nullable().optional().describe('可选，数据获取时间'),
-  marketUrl: z.string().nullable().optional().describe('可选，国服市集网页直达链接'),
-  priceSummary: z
-    .record(z.string(), Poe2PriceSummaryEntrySchema)
+  queryId: z
+    .string()
     .optional()
-    .describe('可选，按币种的价格统计；缺省自动依据 items 计算'),
-  items: z.array(Poe2MarketItemInputSchema).min(1).describe('要渲染的完整挂单列表'),
+    .describe('可选，指定来源查询的 query_id；留空时跨当前会话所有市集结果查找（均留空则取最近一次查询）'),
+  itemIds: z
+    .array(z.string())
+    .optional()
+    .describe('可选，按推荐顺序精选的挂单 id 列表；留空则展示对应 queryId 或最近一次查询的全部已拉取挂单'),
+  title: z.string().optional().describe('可选卡片组标题'),
 });
 
 export type Poe2MarketCardInput = z.infer<typeof Poe2MarketCardInputSchema>;
-export type Poe2ModDetail = z.infer<typeof Poe2ModDetailSchema>;
-export type Poe2MarketMetrics = z.infer<typeof Poe2MarketMetricsSchema>;
+
+export interface Poe2ModDetail {
+  group: 'enchant' | 'implicit' | 'rune' | 'fractured' | 'explicit' | 'crafted' | 'desecrated';
+  text: string;
+  tiers?: string[];
+  names?: string[];
+}
+
+export interface Poe2MarketMetrics {
+  totalDPS?: number;
+  pDPS?: number;
+  eDPS?: number;
+  cDPS?: number;
+  aps?: number;
+  critChance?: number;
+  blockChance?: number;
+  armour?: number;
+  evasion?: number;
+  energyShield?: number;
+  ward?: number;
+  total_ele_res?: number;
+  fire_res?: number;
+  cold_res?: number;
+  lightning_res?: number;
+  chaos_res?: number;
+  prefixes?: number;
+  suffixes?: number;
+}
 
 export interface Poe2MarketItem {
   id: string | null;

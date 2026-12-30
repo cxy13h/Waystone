@@ -13,6 +13,7 @@ import type {
 } from '../shared/types';
 import { uid } from '../shared/utils';
 import { buildRenderCardTool } from './cards/registry';
+import type { CardRenderContext, ToolOutputRecord } from './cards/types';
 import { resolveEffectiveConfig } from './config';
 import {
   getToolActivityMeta,
@@ -185,7 +186,7 @@ function toolDisplayLabel(
   rawOutput?: string
 ): string {
   if (toolName === 'render_card') {
-    return state === 'running' ? '正在渲染市集卡片…' : '已展示市集卡片';
+    return state === 'running' ? '正在渲染卡片…' : '已展示卡片';
   }
   const meta = getToolActivityMeta(toolName);
   const detail =
@@ -403,7 +404,32 @@ export class AgentEngine {
         defaultLeague: cfg.defaultLeague,
       });
 
-      const renderCardTool = buildRenderCardTool((toolCallId, block) => {
+      const cardCtx: CardRenderContext = {
+        getToolOutputs: (toolNames) => {
+          const allowed = toolNames ? new Set(toolNames) : null;
+          const records: ToolOutputRecord[] = [];
+          for (let mi = conv.messages.length - 1; mi >= 0; mi--) {
+            const msg = conv.messages[mi];
+            if (msg.role !== 'assistant') continue;
+            for (let bi = msg.blocks.length - 1; bi >= 0; bi--) {
+              const blk = msg.blocks[bi];
+              if (blk.type !== 'tool_call') continue;
+              if (blk.status !== 'success' || blk.output === undefined) continue;
+              if (allowed && !allowed.has(blk.toolName)) continue;
+              records.push({
+                toolCallId: blk.toolCallId,
+                toolName: blk.toolName,
+                status: blk.status,
+                output: blk.output,
+                createdAt: blk.endedAt ?? blk.startedAt,
+              });
+            }
+          }
+          return records;
+        },
+      };
+
+      const renderCardTool = buildRenderCardTool(cardCtx, (toolCallId, block) => {
         pendingCardsByCallId.set(toolCallId, block);
       });
 
@@ -551,7 +577,7 @@ export class AgentEngine {
               blk.endedAt = Date.now();
               blk.output = chunk.output;
               if (chunk.toolName === 'render_card' && cardBlock) {
-                blk.label = `已展示市集卡片 · ${cardBlock.card.payload.items.length} 件`;
+                blk.label = `已展示卡片 · ${cardBlock.card.title || cardBlock.card.cardType}`;
               } else {
                 blk.label = toolDisplayLabel(
                   chunk.toolName,
