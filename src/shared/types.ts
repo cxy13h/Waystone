@@ -107,11 +107,8 @@ export interface Conversation {
   messages: ChatMessage[];
 }
 
-export type DockSide = 'left' | 'right';
-
-export interface DockPreferences {
-  side: DockSide;
-  offsetYRatio: number;
+export interface IslandPreferences {
+  offsetXRatio: number;
   visible: boolean;
 }
 
@@ -119,7 +116,9 @@ export interface StoredSettings {
   baseUrl: string;
   model: string;
   apiKeyEncrypted?: string;
-  dock: DockPreferences;
+  poesessidEncrypted?: string;
+  defaultLeague: string;
+  island: IslandPreferences;
 }
 
 export interface PublicSettings {
@@ -127,7 +126,10 @@ export interface PublicSettings {
   model: string;
   apiKeyMasked: string;
   apiKeyConfigured: boolean;
-  dock: DockPreferences;
+  poesessidMasked: string;
+  poesessidConfigured: boolean;
+  defaultLeague: string;
+  island: IslandPreferences;
 }
 
 export interface UpdateSettingsInput {
@@ -135,7 +137,24 @@ export interface UpdateSettingsInput {
   model?: string;
   apiKey?: string;
   clearApiKey?: boolean;
-  dock?: Partial<DockPreferences>;
+  poesessid?: string;
+  clearPoesessid?: boolean;
+  defaultLeague?: string;
+  island?: Partial<IslandPreferences>;
+}
+
+export interface TradeWhisperInput {
+  token?: string;
+  mode: 'hideout' | 'whisper';
+  itemId?: string | null;
+  queryId?: string | null;
+}
+
+export interface TradeWhisperResult {
+  ok: boolean;
+  mode: 'hideout' | 'whisper';
+  token?: string;
+  message: string;
 }
 
 export interface ConnectionTestResult {
@@ -157,12 +176,11 @@ export interface CommandBarState {
   cardCount: number;
 }
 
-export interface DockStatus {
+export interface IslandStatus {
   runningCount: number;
   unreadCount: number;
   hasError: boolean;
-  side: DockSide;
-  commandBarOpen: boolean;
+  expanded: boolean;
 }
 
 export interface AppSnapshot {
@@ -171,14 +189,14 @@ export interface AppSnapshot {
   activeConversation: Conversation | null;
   settings: PublicSettings;
   commandBar: CommandBarState;
-  dockStatus: DockStatus;
+  islandStatus: IslandStatus;
 }
 
 export type StreamEventPayload =
-  | { type: 'conversations_updated'; conversations: ConversationSummary[]; dockStatus: DockStatus }
+  | { type: 'conversations_updated'; conversations: ConversationSummary[]; islandStatus: IslandStatus }
   | { type: 'conversation_updated'; conversation: Conversation }
   | { type: 'command_bar_updated'; state: CommandBarState }
-  | { type: 'dock_status_updated'; status: DockStatus }
+  | { type: 'island_status_updated'; status: IslandStatus }
   | { type: 'settings_updated'; settings: PublicSettings }
   | { type: 'select_conversation'; conversationId: string | null }
   | { type: 'focus_composer'; prefill?: string };
@@ -197,23 +215,19 @@ export interface LlaiApi {
   }) => Promise<{ conversationId: string; messageId: string }>;
   abortGeneration: (conversationId: string) => Promise<void>;
   retryLastTurn: (conversationId: string) => Promise<void>;
-  toggleChecklistItem: (input: {
-    conversationId: string;
-    messageId: string;
-    blockId: string;
-    itemId: string;
-  }) => Promise<void>;
-  submitCommandBar: (prompt: string) => Promise<{ conversationId: string }>;
+  submitCommandBar: (prompt: string, images?: ImageAttachmentInput[]) => Promise<{ conversationId: string }>;
   abortCommandBar: () => Promise<void>;
   resetCommandBar: () => Promise<void>;
-  hideCommandBar: () => Promise<void>;
+  collapseIsland: () => Promise<void>;
+  expandIsland: () => Promise<void>;
+  setIslandTall: (tall: boolean) => void;
   openMainWithConversation: (conversationId?: string | null) => Promise<void>;
   toggleCommandBar: () => Promise<void>;
   openMainWindow: () => Promise<void>;
-  dragDockStart: () => void;
-  dragDockMove: (deltaX: number, deltaY: number) => void;
-  dragDockEnd: () => void;
-  showWindowMenu: () => void;
+  dragIslandStart: () => void;
+  dragIslandMove: (deltaX: number) => void;
+  dragIslandEnd: () => void;
+  showIslandMenu: () => void;
   windowControl: (action: 'minimize' | 'maximize' | 'close') => void;
   updateSettings: (patch: UpdateSettingsInput) => Promise<PublicSettings>;
   testConnection: (draft?: {
@@ -221,6 +235,9 @@ export interface LlaiApi {
     model?: string;
     apiKey?: string;
   }) => Promise<ConnectionTestResult>;
+  tradeWhisper: (input: TradeWhisperInput) => Promise<TradeWhisperResult>;
+  openLoginWindow: () => Promise<void>;
+  logoutPoe: () => Promise<PublicSettings>;
   openExternalUrl: (url: string) => Promise<void>;
   onEvent: (listener: (event: StreamEventPayload) => void) => () => void;
 }

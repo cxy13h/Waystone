@@ -7,37 +7,42 @@ import type {
 } from '../shared/types';
 import { maskApiKey, normalizeBaseUrl } from '../shared/utils';
 
+export const DEFAULT_LEAGUE = '瓦尔克拉斯征服者';
+
 export interface EffectiveConfig {
   baseUrl: string;
   model: string;
   apiKey: string;
+  poesessid: string;
+  defaultLeague: string;
 }
 
 export const DEFAULT_STORED_SETTINGS: StoredSettings = {
   baseUrl: '',
   model: '',
   apiKeyEncrypted: undefined,
-  dock: {
-    side: 'right',
-    offsetYRatio: 0.42,
+  poesessidEncrypted: undefined,
+  defaultLeague: DEFAULT_LEAGUE,
+  island: {
+    offsetXRatio: 0.5,
     visible: true,
   },
 };
 
-function encryptApiKey(plain: string): string {
+function encryptSecret(plain: string): string {
   if (safeStorage.isEncryptionAvailable()) {
     return safeStorage.encryptString(plain).toString('base64');
   }
   return Buffer.from(plain, 'utf8').toString('base64');
 }
 
-function decryptApiKey(stored: StoredSettings): string {
-  if (!stored.apiKeyEncrypted) return '';
+function decryptSecret(encoded?: string): string {
+  if (!encoded) return '';
   try {
     if (safeStorage.isEncryptionAvailable()) {
-      return safeStorage.decryptString(Buffer.from(stored.apiKeyEncrypted, 'base64'));
+      return safeStorage.decryptString(Buffer.from(encoded, 'base64'));
     }
-    return Buffer.from(stored.apiKeyEncrypted, 'base64').toString('utf8');
+    return Buffer.from(encoded, 'base64').toString('utf8');
   } catch {
     return '';
   }
@@ -49,7 +54,7 @@ export function applySettingsPatch(
 ): StoredSettings {
   const next: StoredSettings = {
     ...current,
-    dock: { ...current.dock },
+    island: { ...current.island },
   };
 
   if (patch.baseUrl !== undefined) {
@@ -64,21 +69,29 @@ export function applySettingsPatch(
   } else if (patch.apiKey !== undefined) {
     const trimmed = patch.apiKey.trim();
     if (trimmed) {
-      next.apiKeyEncrypted = encryptApiKey(trimmed);
+      next.apiKeyEncrypted = encryptSecret(trimmed);
     }
   }
-  if (patch.dock) {
-    if (patch.dock.side === 'left' || patch.dock.side === 'right') {
-      next.dock.side = patch.dock.side;
+  if (patch.clearPoesessid) {
+    next.poesessidEncrypted = undefined;
+  } else if (patch.poesessid !== undefined) {
+    const trimmed = patch.poesessid.trim();
+    if (trimmed) {
+      next.poesessidEncrypted = encryptSecret(trimmed);
     }
+  }
+  if (patch.defaultLeague !== undefined) {
+    next.defaultLeague = patch.defaultLeague.trim() || DEFAULT_LEAGUE;
+  }
+  if (patch.island) {
     if (
-      typeof patch.dock.offsetYRatio === 'number' &&
-      Number.isFinite(patch.dock.offsetYRatio)
+      typeof patch.island.offsetXRatio === 'number' &&
+      Number.isFinite(patch.island.offsetXRatio)
     ) {
-      next.dock.offsetYRatio = Math.min(0.88, Math.max(0.08, patch.dock.offsetYRatio));
+      next.island.offsetXRatio = Math.min(0.88, Math.max(0.12, patch.island.offsetXRatio));
     }
-    if (typeof patch.dock.visible === 'boolean') {
-      next.dock.visible = patch.dock.visible;
+    if (typeof patch.island.visible === 'boolean') {
+      next.island.visible = patch.island.visible;
     }
   }
 
@@ -89,7 +102,9 @@ export function resolveEffectiveConfig(stored: StoredSettings): EffectiveConfig 
   return {
     baseUrl: normalizeBaseUrl(stored.baseUrl || ''),
     model: (stored.model || '').trim(),
-    apiKey: decryptApiKey(stored).trim(),
+    apiKey: decryptSecret(stored.apiKeyEncrypted).trim(),
+    poesessid: decryptSecret(stored.poesessidEncrypted).trim(),
+    defaultLeague: (stored.defaultLeague || DEFAULT_LEAGUE).trim() || DEFAULT_LEAGUE,
   };
 }
 
@@ -100,7 +115,10 @@ export function toPublicSettings(stored: StoredSettings): PublicSettings {
     model: effective.model,
     apiKeyMasked: maskApiKey(effective.apiKey),
     apiKeyConfigured: Boolean(effective.apiKey),
-    dock: { ...stored.dock },
+    poesessidMasked: maskApiKey(effective.poesessid),
+    poesessidConfigured: Boolean(effective.poesessid),
+    defaultLeague: effective.defaultLeague,
+    island: { ...stored.island },
   };
 }
 

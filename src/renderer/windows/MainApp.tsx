@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
-  BarChart3,
   Columns3,
   Command,
   ImagePlus,
@@ -33,23 +32,23 @@ interface PendingImage extends ImageAttachmentInput {
 const QUICK_CHIPS = [
   {
     icon: Package,
-    label: '游戏物品',
-    prompt: '推荐 3 件适合暴击流刺客的传说/史诗武器，用物品卡片展示名称、稀有度、参考价格和属性词条，再用简洁语言分析搭配。',
+    label: '暗金查询',
+    prompt: '猎首（Headhunter）在《流放之路：降临》中的完整词缀、掉落来源和国服译名是什么？',
   },
   {
-    icon: Columns3,
-    label: '方案对比',
-    prompt: '对比 Electron、Tauri 和纯 Web 三种桌面端方案，用对比表卡片展示差异并给出结论。',
+    icon: Sparkles,
+    label: '技能与机制',
+    prompt: '流放之路降临里感电（Shock）和触电（Electrocute）的机制区别是什么？',
   },
   {
     icon: ListChecks,
-    label: '行动清单',
-    prompt: '整理一份桌面端 AI 原型上线前的 5 步检查清单，用行动清单卡片展示。',
+    label: '词缀池',
+    prompt: '帮我查一下弓（Bows）武器可以洗出哪些投射物技能等级相关的词缀和需求等级。',
   },
   {
-    icon: BarChart3,
-    label: '指标概览',
-    prompt: '生成一个 AI 应用首周关键指标示例看板，用指标概览卡片展示并简短解读。',
+    icon: Columns3,
+    label: '市集查价',
+    prompt: '帮我在国服市集查一下当前赛季「猎首」的立即购买行情。',
   },
 ];
 
@@ -291,18 +290,6 @@ export const MainApp: React.FC = () => {
     }
   };
 
-  const handleAskFollowUp = useCallback((prompt: string) => {
-    setDraft(prompt);
-    requestAnimationFrame(() => {
-      const ta = textareaRef.current;
-      if (ta) {
-        ta.focus();
-        ta.style.height = 'auto';
-        ta.style.height = `${Math.min(180, ta.scrollHeight)}px`;
-      }
-    });
-  }, []);
-
   return (
     <div className="main-shell">
       <header className="titlebar drag-region">
@@ -439,18 +426,6 @@ export const MainApp: React.FC = () => {
                         ? () => void window.llai.retryLastTurn(activeId)
                         : undefined
                     }
-                    onToggleChecklistItem={
-                      activeId
-                        ? (blockId, itemId) =>
-                            void window.llai.toggleChecklistItem({
-                              conversationId: activeId,
-                              messageId: msg.id,
-                              blockId,
-                              itemId,
-                            })
-                        : undefined
-                    }
-                    onAskFollowUp={handleAskFollowUp}
                     onPreviewImage={(url) => setPreviewImg(url)}
                   />
                 ))}

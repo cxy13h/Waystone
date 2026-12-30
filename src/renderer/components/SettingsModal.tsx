@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Eye, EyeOff, Loader2, X, XCircle } from 'lucide-react';
+import { CheckCircle2, Eye, EyeOff, Loader2, LogIn, LogOut, X, XCircle } from 'lucide-react';
 import type { ConnectionTestResult, PublicSettings } from '../../shared/types';
 
 interface SettingsModalProps {
@@ -17,6 +17,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [model, setModel] = useState(settings.model);
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
+  const [defaultLeague, setDefaultLeague] = useState(settings.defaultLeague);
 
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -44,12 +45,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         baseUrl: baseUrl.trim(),
         model: model.trim(),
         apiKey: apiKey.trim() ? apiKey.trim() : undefined,
+        defaultLeague: defaultLeague.trim(),
       });
       onUpdated(updated);
       onClose();
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleLogin = async () => {
+    await window.llai.openLoginWindow();
+  };
+
+  const handleLogout = async () => {
+    const updated = await window.llai.logoutPoe();
+    onUpdated(updated);
   };
 
   return (
@@ -115,6 +126,79 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
               </button>
+            </div>
+          </div>
+
+          <div style={{ height: 1, background: 'var(--border-subtle)', margin: '2px 0' }} />
+
+          <div className="field-group">
+            <label className="field-label" htmlFor="cfg-league">
+              默认赛季
+            </label>
+            <input
+              id="cfg-league"
+              className="field-input"
+              value={defaultLeague}
+              onChange={(e) => setDefaultLeague(e.target.value)}
+              placeholder="瓦尔克拉斯征服者"
+            />
+          </div>
+
+          <div className="field-group">
+            <span className="field-label">市集账号</span>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '8px 11px',
+                borderRadius: 9,
+                border: '1px solid var(--border-subtle)',
+                background: '#f9fafb',
+              }}
+            >
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  fontSize: 12.5,
+                  color: settings.poesessidConfigured ? '#15803d' : 'var(--text-muted)',
+                  fontWeight: 500,
+                }}
+              >
+                <span
+                  className="status-dot"
+                  style={{
+                    background: settings.poesessidConfigured ? 'var(--success)' : '#cbd5e1',
+                  }}
+                />
+                {settings.poesessidConfigured ? '已登录' : '未登录'}
+              </span>
+
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                  onClick={() => void handleLogin()}
+                >
+                  <LogIn size={12.5} />
+                  {settings.poesessidConfigured ? '重新登录' : '登录'}
+                </button>
+                {settings.poesessidConfigured && (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                    onClick={() => void handleLogout()}
+                  >
+                    <LogOut size={12.5} />
+                    退出
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 

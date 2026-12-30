@@ -15,8 +15,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: resolve(import.meta.dirname, 'main.html'),
-        dock: resolve(import.meta.dirname, 'dock.html'),
-        'command-bar': resolve(import.meta.dirname, 'command-bar.html'),
+        island: resolve(import.meta.dirname, 'island.html'),
       },
     },
   },

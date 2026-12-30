@@ -1,7 +1,7 @@
 import React from 'react';
 import { AlertCircle, Ban, RotateCcw, Sparkles } from 'lucide-react';
 import type { ChatMessage, ImageBlock, TextBlock } from '../../shared/types';
-import { CardRenderer } from './cards/CardRenderer';
+import { Poe2MarketGridCard } from './cards/Poe2MarketGridCard';
 import { ReasoningPill } from './ReasoningPill';
 import { StreamMarkdown } from './StreamMarkdown';
 import { ToolCallPill } from './ToolCallPill';
@@ -10,20 +10,11 @@ interface MessageItemProps {
   message: ChatMessage;
   isLast: boolean;
   onRetry?: () => void;
-  onToggleChecklistItem?: (blockId: string, itemId: string) => void;
-  onAskFollowUp?: (prompt: string) => void;
   onPreviewImage?: (dataUrl: string) => void;
 }
 
 export const MessageItem: React.FC<MessageItemProps> = React.memo(
-  ({
-    message,
-    isLast,
-    onRetry,
-    onToggleChecklistItem,
-    onAskFollowUp,
-    onPreviewImage,
-  }) => {
+  ({ message, isLast, onRetry, onPreviewImage }) => {
     if (message.role === 'user') {
       const images = message.blocks.filter((b): b is ImageBlock => b.type === 'image');
       const text = message.blocks
@@ -85,18 +76,8 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
             case 'tool_call':
               return <ToolCallPill key={block.id} block={block} />;
             case 'card':
-              return (
-                <CardRenderer
-                  key={block.id}
-                  card={block.card}
-                  onToggleChecklistItem={
-                    onToggleChecklistItem
-                      ? (itemId) => onToggleChecklistItem(block.id, itemId)
-                      : undefined
-                  }
-                  onAskFollowUp={onAskFollowUp}
-                />
-              );
+              if (block.card.cardType !== 'poe2_market_grid') return null;
+              return <Poe2MarketGridCard key={block.id} payload={block.card.payload} />;
             case 'text':
               return (
                 <StreamMarkdown

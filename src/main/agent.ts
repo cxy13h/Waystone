@@ -1,10 +1,8 @@
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { isStepCount, streamText, tool, type ModelMessage } from 'ai';
+import { isStepCount, streamText, type ModelMessage } from 'ai';
 import {
-  CARD_TYPE_LABELS,
-  RenderCardToolInputSchema,
-  normalizeRenderCardInput,
   summarizeCardForContext,
+  type Poe2MarketGridPayload,
 } from '../shared/card-schemas';
 import type {
   CardBlock,
@@ -18,17 +16,33 @@ import type {
   ToolCallBlock,
 } from '../shared/types';
 import { uid } from '../shared/utils';
+import { buildRenderCardTool } from './cards/registry';
 import { resolveEffectiveConfig } from './config';
+import {
+  getToolActivityMeta,
+  summarizeToolDoneDetail,
+  summarizeToolStartDetail,
+} from './poe2/progressLabels';
+import type { Poe2Service } from './poe2/service';
 import type { AppStore } from './store';
 import type { WindowManager } from './windows';
 
-const AGENT_INSTRUCTIONS = `你是一个低打扰、重质感的桌面端 AI Agent 助手（Lumen）。
+const AGENT_SYSTEM_PROMPT = `你是《流放之路：降临》（Path of Exile 2 国服）的智能向导与行情助手（Lumen），使用自然、简洁、地道的简体中文交流。
 
-输出与卡片规范：
-1. 自然语言说明保持清晰、克制、有条理，默认使用与用户相同的语言（通常为简体中文）。
-2. 当回复适合以结构化卡片呈现时（如：游戏物品列表/属性、方案或参数对比、待办清单/排查步骤、关键指标概览），**必须调用独立的 \`render_card\` 工具**来渲染卡片，不要在正文中输出原始 JSON 或用代码块/大段 Markdown 表格伪造卡片。
-3. 调用 \`render_card\` 时请严格按其 Schema 填写对应的 \`cardType\` 和子对象字段（例如 \`gameItemGrid\`、\`comparisonTable\`、\`actionChecklist\`、\`metricSummary\`）。不确定图片 URL 是否真实可访问时，请留空 \`imageUrl\`，界面会自动使用高质感图标占位。
-4. 工具返回后，用简明自然语言补充结论、分析、建议或搭配思路，不要机械复述卡片中的每一个字段。`;
+原则：
+1. 面向玩家屏蔽一切内部实现细节（工具名、参数、JSON、数据库、内部 ID 等），直接以自然玩家视角给出结论与建议。
+2. 所有数值与机制结论以已核实的 PoE2 资料为准，绝不混用 PoE1 旧记忆脑补；未收录或无法确认的内容直接坦诚说明。
+3. 遇到台服或英文术语时，自然补充对应的国服简中译名；引用百科长文时保留来源链接（CC BY-NC-SA 3.0）。
+4. 仅在玩家明确表达查价、估价、问行情、购买或挑选在售装备的意图时，才查询实时市集；纯机制、技能、掉落、词缀或版本咨询不要查询市集。
+5. 若已通过界面卡片向玩家展示了结构化数据，正文中不要逐条复述卡片里的完整明细，聚焦于概括结论、横向比较与实用建议。
+6. 遇限流冷却、鉴权失败或网络错误时直接简洁说明情况，不要原地反复重试；绝不回显或泄露任何密钥与登录凭证。`;
+
+function asRecord(v: unknown): Record<string, unknown> {
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    return v as Record<string, unknown>;
+  }
+  return {};
+}
 
 function buildModelMessages(conv: Conversation, excludeLastAssistantId?: string): ModelMessage[] {
   const result: ModelMessage[] = [];
@@ -82,7 +96,7 @@ function formatErrorMessage(err: unknown): { message: string; detail?: string } 
   if (err instanceof Error) {
     const raw = err.message || '未知错误';
     if (/401|unauthorized|invalid api key/i.test(raw)) {
-      return { message: 'API 鉴权失败（401）', detail: '请检查 API_KEY 是否正确。' };
+      return { message: 'API 鉴权失败（401）', detail: '请检查设置中的 API_KEY 是否正确。' };
     }
     if (/404|not found/i.test(raw)) {
       return { message: '接口地址或模型不存在（404）', detail: raw.slice(0, 260) };
@@ -98,12 +112,31 @@ function formatErrorMessage(err: unknown): { message: string; detail?: string } 
   return { message: '请求失败', detail: String(err).slice(0, 320) };
 }
 
+function toolDisplayLabel(
+  toolName: string,
+  state: 'running' | 'done',
+  args: Record<string, unknown>,
+  rawOutput?: string
+): string {
+  if (toolName === 'render_card') {
+    return state === 'running' ? '正在渲染市集卡片…' : '已展示市集卡片';
+  }
+  const meta = getToolActivityMeta(toolName);
+  const detail =
+    state === 'done' && rawOutput !== undefined
+      ? summarizeToolDoneDetail(toolName, args, rawOutput)
+      : summarizeToolStartDetail(toolName, args);
+  const base = state === 'running' ? meta.runningLabel : meta.doneLabel;
+  return detail ? `${base} · ${detail}` : base;
+}
+
 export class AgentEngine {
   private controllers: Map<string, AbortController> = new Map();
 
   constructor(
     private readonly store: AppStore,
-    private readonly windows: WindowManager
+    private readonly windows: WindowManager,
+    private readonly poe2: Poe2Service
   ) {}
 
   public abort(conversationId: string): void {
@@ -151,7 +184,8 @@ export class AgentEngine {
     source: 'main' | 'command_bar',
     images: ImageAttachmentInput[] = []
   ): { conversationId: string; messageId: string } {
-    const cleanTitle = prompt.replace(/\s+/g, ' ').trim().slice(0, 26) || (images.length > 0 ? '图片对话' : '新对话');
+    const cleanTitle =
+      prompt.replace(/\s+/g, ' ').trim().slice(0, 26) || (images.length > 0 ? '图片对话' : '新对话');
 
     let conv = conversationId ? this.store.getRawConversation(conversationId) : undefined;
     if (!conv) {
@@ -299,37 +333,29 @@ export class AgentEngine {
 
       const messages = buildModelMessages(conv, assistantMsg.id);
 
-      const renderCardTool = tool({
-        description:
-          '向用户界面渲染一张结构化的预定义卡片（与自然语言文本流分离，就绪后整块淡入呈现）。支持的 cardType：game_item_grid（游戏物品网格）、comparison_table（参数/方案对比表）、action_checklist（行动清单）、metric_summary（关键指标概览）。',
-        inputSchema: RenderCardToolInputSchema,
-        execute: async (input, options) => {
-          const { card, summary, usedFallback } = normalizeRenderCardInput(input);
-          const cardBlock: CardBlock = {
-            id: uid('card'),
-            type: 'card',
-            toolCallId: options.toolCallId,
-            card,
-            createdAt: Date.now(),
-          };
-          pendingCardsByCallId.set(options.toolCallId, cardBlock);
-          return {
-            ok: true,
-            cardType: card.cardType,
-            usedFallback,
-            summary,
-          };
-        },
+      const marketSnapshots = new Map<string, Poe2MarketGridPayload>();
+
+      const poe2Tools = this.poe2.createTools({
+        defaultLeague: cfg.defaultLeague,
+        marketSnapshots,
       });
+
+      const renderCardTool = buildRenderCardTool(
+        { marketSnapshots },
+        (toolCallId, block) => {
+          pendingCardsByCallId.set(toolCallId, block);
+        }
+      );
 
       const result = streamText({
         model: provider.chatModel(cfg.model),
-        instructions: AGENT_INSTRUCTIONS,
+        instructions: AGENT_SYSTEM_PROMPT,
         messages,
-        stopWhen: isStepCount(5),
+        stopWhen: isStepCount(25),
         abortSignal: controller.signal,
         tools: {
           render_card: renderCardTool,
+          ...poe2Tools,
         },
       });
 
@@ -349,7 +375,7 @@ export class AgentEngine {
                 startedAt: Date.now(),
               };
               assistantMsg.blocks.push(activeReasoningBlock);
-              updateCmdStage('Agent 正在思考…');
+              updateCmdStage('正在思考…');
               flushNow();
             } else if (deltaText) {
               activeReasoningBlock.text += deltaText;
@@ -377,7 +403,7 @@ export class AgentEngine {
                 status: 'streaming',
               };
               assistantMsg.blocks.push(activeTextBlock);
-              updateCmdStage(cardCount > 0 ? '正在整理说明文字…' : 'Agent 正在生成回复…');
+              updateCmdStage(cardCount > 0 ? '正在整理说明…' : '正在生成回复…');
               flushNow();
             } else if (deltaText) {
               activeTextBlock.text += deltaText;
@@ -395,22 +421,20 @@ export class AgentEngine {
           case 'tool-input-start': {
             closeActiveReasoning();
             closeActiveText();
-            // Create a single collapsed status pill silently — never expose raw streaming JSON args
             if (!toolBlockByCallId.has(chunk.id)) {
+              const label = toolDisplayLabel(chunk.toolName, 'running', {});
               const blk: ToolCallBlock = {
                 id: uid('tool'),
                 type: 'tool_call',
                 toolCallId: chunk.id,
                 toolName: chunk.toolName,
                 status: 'running',
-                label: chunk.toolName === 'render_card' ? '正在构建卡片…' : `正在调用 ${chunk.toolName}…`,
+                label,
                 startedAt: Date.now(),
               };
               toolBlockByCallId.set(chunk.id, blk);
               assistantMsg.blocks.push(blk);
-              updateCmdStage(
-                chunk.toolName === 'render_card' ? '正在构建卡片…' : `正在调用 ${chunk.toolName}…`
-              );
+              updateCmdStage(`${label}…`);
               flushNow();
             }
             break;
@@ -419,6 +443,8 @@ export class AgentEngine {
           case 'tool-call': {
             closeActiveReasoning();
             closeActiveText();
+            const args = asRecord(chunk.input);
+            const label = toolDisplayLabel(chunk.toolName, 'running', args);
             let blk = toolBlockByCallId.get(chunk.toolCallId);
             if (!blk) {
               blk = {
@@ -427,17 +453,17 @@ export class AgentEngine {
                 toolCallId: chunk.toolCallId,
                 toolName: chunk.toolName,
                 status: 'running',
-                label: chunk.toolName === 'render_card' ? '正在校验卡片数据…' : `正在执行 ${chunk.toolName}…`,
+                label,
                 startedAt: Date.now(),
               };
               assistantMsg.blocks.push(blk);
               toolBlockByCallId.set(chunk.toolCallId, blk);
+            } else {
+              blk.label = label;
             }
             blk.toolName = chunk.toolName;
             blk.input = chunk.input;
-            updateCmdStage(
-              chunk.toolName === 'render_card' ? '正在调用 render_card…' : `正在执行 ${chunk.toolName}…`
-            );
+            updateCmdStage(`${label}…`);
             flushNow();
             break;
           }
@@ -448,24 +474,41 @@ export class AgentEngine {
             pendingCardsByCallId.delete(chunk.toolCallId);
 
             if (blk) {
-              blk.status = 'success';
+              const rawOut = (() => {
+                try {
+                  return JSON.stringify(chunk.output);
+                } catch {
+                  return '';
+                }
+              })();
+              const okFlag =
+                chunk.output &&
+                typeof chunk.output === 'object' &&
+                'ok' in (chunk.output as Record<string, unknown>)
+                  ? Boolean((chunk.output as Record<string, unknown>).ok)
+                  : true;
+              blk.status = okFlag ? 'success' : 'error';
               blk.endedAt = Date.now();
               blk.output = chunk.output;
-              if (cardBlock) {
-                blk.label = `已展示卡片 · ${CARD_TYPE_LABELS[cardBlock.card.cardType]}`;
+              if (chunk.toolName === 'render_card' && cardBlock) {
+                blk.label = `已展示市集卡片 · ${cardBlock.card.payload.items.length} 件`;
               } else {
-                blk.label = `已完成 ${chunk.toolName}`;
+                blk.label = toolDisplayLabel(
+                  chunk.toolName,
+                  'done',
+                  asRecord(blk.input),
+                  rawOut
+                );
               }
             }
 
             if (cardBlock) {
-              // Mount card atomically in one single emission (zero streaming jitter)
               assistantMsg.blocks.push(cardBlock);
               cardCount += 1;
               if (isCmdTracked()) {
                 this.store.setCommandBarState({
                   cardCount,
-                  stageText: '卡片已就绪，正在整理说明…',
+                  stageText: '市集结果已就绪…',
                 });
               }
             }
@@ -478,7 +521,7 @@ export class AgentEngine {
             if (blk) {
               blk.status = 'error';
               blk.endedAt = Date.now();
-              blk.label = `调用失败 · ${chunk.toolName}`;
+              blk.label = `调用失败 · ${getToolActivityMeta(chunk.toolName).doneLabel}`;
               blk.errorText =
                 chunk.error instanceof Error ? chunk.error.message : String(chunk.error);
             }
@@ -513,12 +556,12 @@ export class AgentEngine {
         assistantMsg.blocks.push({
           id: uid('cnl'),
           type: 'cancelled',
-          message: '已手动终止本次生成',
+          message: '已手动终止',
         });
         if (isCmdTracked()) {
           this.store.setCommandBarState({
             phase: 'aborted',
-            stageText: '已手动终止',
+            stageText: '已终止',
             endedAt: Date.now(),
             cardCount,
           });
@@ -548,7 +591,7 @@ export class AgentEngine {
         if (isCmdTracked()) {
           this.store.setCommandBarState({
             phase: 'done',
-            stageText: '后台任务已完成',
+            stageText: '已完成',
             endedAt: Date.now(),
             cardCount,
           });
@@ -561,7 +604,7 @@ export class AgentEngine {
         if (blk.type === 'tool_call' && blk.status === 'running') {
           blk.status = controller.signal.aborted ? 'cancelled' : 'error';
           blk.endedAt = Date.now();
-          blk.label = controller.signal.aborted ? '已终止' : '工具调用未完成';
+          blk.label = controller.signal.aborted ? '已终止' : '未完成';
         }
       }
 
@@ -571,12 +614,12 @@ export class AgentEngine {
         assistantMsg.blocks.push({
           id: uid('cnl'),
           type: 'cancelled',
-          message: '已手动终止本次生成',
+          message: '已手动终止',
         });
         if (isCmdTracked()) {
           this.store.setCommandBarState({
             phase: 'aborted',
-            stageText: '已手动终止',
+            stageText: '已终止',
             endedAt: Date.now(),
             cardCount,
           });
