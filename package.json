@@ -1,6 +1,6 @@
 {
   "name": "llai-desktop-agent",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "Custom low-distraction desktop AI Agent prototype with typed streaming and pure Tool Calling cards",
   "type": "module",
@@ -12,7 +12,8 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.main.json",
     "dev": "node scripts/dev.mjs",
     "start": "npm run build && electron .",
-    "pack:win": "npm run build && electron-builder --win zip"
+    "setup:voice": "node scripts/download-voice-models.mjs",
+    "pack:win": "npm run setup:voice && npm run build && electron-builder --win zip"
   },
   "build": {
     "appId": "com.cxy13h.waystone",
@@ -37,6 +38,18 @@
       {
         "from": "data/trade2_cache",
         "to": "data/trade2_cache"
+      },
+      {
+        "from": "data/voice_models",
+        "to": "data/voice_models"
+      },
+      {
+        "from": "node_modules/sherpa-onnx-node",
+        "to": "voice_runtime/node_modules/sherpa-onnx-node"
+      },
+      {
+        "from": "node_modules/sherpa-onnx-win-x64",
+        "to": "voice_runtime/node_modules/sherpa-onnx-win-x64"
       }
     ],
     "electronLanguages": [
@@ -56,10 +69,12 @@
     "@ai-sdk/openai-compatible": "^3.0.112",
     "ai": "^7.1.23",
     "lucide-react": "^1.96.0",
+    "pinyin-pro": "^3.29.5",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
+    "sherpa-onnx-node": "^2.0.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {

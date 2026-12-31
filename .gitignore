@@ -16,6 +16,9 @@ release/
 *.sqlite-wal
 *.sqlite-journal
 
+# Voice models (fetched via `npm run setup:voice` and bundled in release workflow)
+data/voice_models/
+
 # Logs & OS junk
 *.log
 npm-debug.log*

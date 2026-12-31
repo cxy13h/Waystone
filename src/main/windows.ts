@@ -67,6 +67,7 @@ export class WindowManager {
 
   public init(opts: { requireLogin?: boolean } = {}): void {
     this.showMainOnReady = !opts.requireLogin;
+    this.setupMediaPermissions();
     this.createMainWindow();
     this.createIslandWindow(this.showMainOnReady);
     this.createTray();
@@ -80,14 +81,48 @@ export class WindowManager {
     }
   }
 
-  private commonWebPreferences(): Electron.WebPreferences {
+  private commonWebPreferences(extra?: Partial<Electron.WebPreferences>): Electron.WebPreferences {
     return {
       preload: getPreloadPath(),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
       spellcheck: false,
+      ...extra,
     };
+  }
+
+  private setupMediaPermissions(): void {
+    const devUrl = process.env.VITE_DEV_SERVER_URL;
+    const isTrustedOrigin = (rawUrl: string): boolean => {
+      if (!rawUrl) return false;
+      if (rawUrl.startsWith('file://')) return true;
+      if (devUrl) {
+        try {
+          return new URL(rawUrl).origin === new URL(devUrl).origin;
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    };
+
+    const defaultSess = session.defaultSession;
+    defaultSess.setPermissionRequestHandler((webContents, permission, callback, details) => {
+      const origin = details?.requestingUrl || webContents.getURL();
+      if (permission === 'media' && isTrustedOrigin(origin)) {
+        callback(true);
+        return;
+      }
+      callback(false);
+    });
+    defaultSess.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+      const origin = requestingOrigin || webContents?.getURL() || '';
+      if (permission === 'media' && isTrustedOrigin(origin)) {
+        return true;
+      }
+      return false;
+    });
   }
 
   private attachSafeExternalLinks(win: BrowserWindow): void {
@@ -183,7 +218,7 @@ export class WindowManager {
       focusable: false,
       hasShadow: false,
       show: allowShow && islandPrefs.visible,
-      webPreferences: this.commonWebPreferences(),
+      webPreferences: this.commonWebPreferences({ backgroundThrottling: false }),
     });
 
     this.ensureIslandOnTop(win);
@@ -201,8 +236,8 @@ export class WindowManager {
 
     win.on('blur', () => {
       if (!this.store.isIslandExpanded()) return;
-      // Keep running status visible on blur; user can manually collapse to the live timer pill
-      if (this.store.isCommandBarRunning()) return;
+      // Keep running or active voice capture visible on blur
+      if (this.store.isCommandBarRunning() || this.store.isVoiceActive()) return;
       if (this.blurCollapseTimer) clearTimeout(this.blurCollapseTimer);
       this.blurCollapseTimer = setTimeout(() => {
         this.blurCollapseTimer = null;
@@ -211,7 +246,8 @@ export class WindowManager {
           !this.islandWindow.isDestroyed() &&
           this.store.isIslandExpanded() &&
           !this.islandWindow.isFocused() &&
-          !this.store.isCommandBarRunning()
+          !this.store.isCommandBarRunning() &&
+          !this.store.isVoiceActive()
         ) {
           this.collapseIsland();
         }
@@ -266,6 +302,27 @@ export class WindowManager {
     if (!this.islandWindow || this.islandWindow.isDestroyed()) return;
     this.islandWindow.showInactive();
     this.ensureIslandOnTop(this.islandWindow);
+  }
+
+  /**
+   * Expands the island visually above fullscreen/borderless games WITHOUT stealing
+   * keyboard or mouse focus (`focusable: false` + `showInactive()`), used for voice wake-up.
+   */
+  public expandIslandInactive(): void {
+    if (!this.islandWindow || this.islandWindow.isDestroyed()) {
+      this.createIslandWindow(true);
+    }
+    const win = this.islandWindow!;
+    if (this.blurCollapseTimer) {
+      clearTimeout(this.blurCollapseTimer);
+      this.blurCollapseTimer = null;
+    }
+    this.store.setIslandExpanded(true);
+    win.setFocusable(false);
+    const bounds = this.getIslandBounds(true, this.islandTall);
+    win.setBounds(bounds, false);
+    win.showInactive();
+    this.ensureIslandOnTop(win);
   }
 
   public expandIsland(): void {

@@ -56,6 +56,12 @@
   background: rgba(255, 255, 255, 0.94);
 }
 
+.island-idle-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
 .island-idle-bar {
   width: 34px;
   height: 3.5px;
@@ -74,6 +80,19 @@
   height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
+}
+
+.island-dot.voice {
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+  opacity: 0.72;
+}
+
+.island-dot.voice-warn {
+  width: 6px;
+  height: 6px;
+  background: var(--warning);
 }
 
 .island-dot.done {
@@ -123,6 +142,25 @@
 .cmd-shell.running {
   background: rgba(255, 255, 255, 0.97);
   box-shadow: 0 18px 44px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(37, 99, 235, 0.34);
+}
+
+.cmd-shell.listening {
+  background: rgba(255, 255, 255, 0.97);
+  box-shadow: 0 18px 44px rgba(15, 23, 42, 0.16), 0 0 0 1.5px rgba(37, 99, 235, 0.42);
+}
+
+.cmd-shell.confirming {
+  background: rgba(255, 255, 255, 0.97);
+  box-shadow: 0 18px 44px rgba(15, 23, 42, 0.16), 0 0 0 1.5px rgba(22, 163, 74, 0.38);
+}
+
+.cmd-shell.tall {
+  height: auto;
+  min-height: 74px;
+  max-height: 118px;
+  padding-top: 10px;
+  padding-bottom: 12px;
+  align-items: center;
 }
 
 .cmd-shell.done {
@@ -175,6 +213,102 @@
 .cmd-leading.aborted {
   background: #f1f3f6;
   color: var(--text-secondary);
+}
+
+.cmd-leading.voice {
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--accent);
+  animation: dockPulse 1.6s infinite;
+}
+
+.cmd-leading.confirming {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.cmd-tool-btn.voice-ready {
+  color: var(--accent);
+}
+
+.cmd-tool-btn.voice-ready:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.voice-text-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.voice-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 16px;
+}
+
+.voice-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 14px;
+}
+
+.voice-wave-bar {
+  width: 2.5px;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #2563eb, #6366f1);
+  transition: height 75ms ease-out;
+}
+
+.voice-status-tag {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--accent);
+  letter-spacing: 0.01em;
+}
+
+.voice-status-tag.confirming {
+  color: #15803d;
+  font-family: var(--font-mono);
+}
+
+.voice-transcript {
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  font-weight: 500;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.voice-transcript.placeholder {
+  color: var(--text-muted);
+  font-weight: 400;
+  font-size: 12.8px;
+}
+
+.voice-confirm-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: rgba(22, 163, 74, 0.12);
+  overflow: hidden;
+}
+
+.voice-confirm-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #16a34a, #22c55e);
+  transition: width 60ms linear;
 }
 
 .cmd-input {

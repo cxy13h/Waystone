@@ -11,9 +11,10 @@ import type {
   MessageBlock,
   StoredSettings,
   StreamEventPayload,
+  VoiceState,
 } from '../shared/types';
 import { uid } from '../shared/utils';
-import { DEFAULT_STORED_SETTINGS, toPublicSettings } from './config';
+import { DEFAULT_STORED_SETTINGS, DEFAULT_VOICE_PREFERENCES, toPublicSettings } from './config';
 
 interface ConversationRow {
   id: string;
@@ -42,6 +43,17 @@ const INITIAL_COMMAND_BAR_STATE: CommandBarState = {
   startedAt: null,
   endedAt: null,
   cardCount: 0,
+};
+
+const INITIAL_VOICE_STATE: VoiceState = {
+  phase: 'disabled',
+  enabled: DEFAULT_VOICE_PREFERENCES.enabled,
+  modelReady: false,
+  partialText: '',
+  finalText: '',
+  confirmEndsAt: null,
+  confirmDurationMs: DEFAULT_VOICE_PREFERENCES.confirmDelayMs,
+  wakeWordLabel: DEFAULT_VOICE_PREFERENCES.wakeWords,
 };
 
 function summarizeMessageText(conv: Conversation): string {
@@ -79,6 +91,7 @@ export class AppStore {
   private settings: StoredSettings = structuredClone(DEFAULT_STORED_SETTINGS);
   private runningIds: Set<string> = new Set();
   private commandBar: CommandBarState = { ...INITIAL_COMMAND_BAR_STATE };
+  private voice: VoiceState = { ...INITIAL_VOICE_STATE };
   private islandExpanded = false;
   private dirtyConvIds: Set<string> = new Set();
   private saveTimer: NodeJS.Timeout | null = null;
@@ -161,6 +174,16 @@ export class AppStore {
       this.getSetting('default_league') ?? DEFAULT_STORED_SETTINGS.defaultLeague;
     const islandOffsetRaw = this.getSetting('island_offset_x');
     const islandVisibleRaw = this.getSetting('island_visible');
+    const voiceRaw = this.getSetting('voice_prefs_json');
+    let parsedVoice: Partial<StoredSettings['voice']> = {};
+    if (voiceRaw) {
+      try {
+        const obj = JSON.parse(voiceRaw);
+        if (obj && typeof obj === 'object') parsedVoice = obj as Partial<StoredSettings['voice']>;
+      } catch {
+        parsedVoice = {};
+      }
+    }
 
     this.settings = {
       baseUrl,
@@ -174,6 +197,16 @@ export class AppStore {
           : 0.5,
         visible: islandVisibleRaw === 'false' ? false : true,
       },
+      voice: {
+        ...DEFAULT_VOICE_PREFERENCES,
+        ...parsedVoice,
+      },
+    };
+    this.voice = {
+      ...INITIAL_VOICE_STATE,
+      enabled: this.settings.voice.enabled,
+      confirmDurationMs: this.settings.voice.confirmDelayMs,
+      wakeWordLabel: this.settings.voice.wakeWords,
     };
 
     const convRows = this.db
@@ -364,6 +397,7 @@ export class AppStore {
       this.setSetting('default_league', next.defaultLeague || DEFAULT_STORED_SETTINGS.defaultLeague);
       this.setSetting('island_offset_x', String(next.island.offsetXRatio));
       this.setSetting('island_visible', String(next.island.visible));
+      this.setSetting('voice_prefs_json', JSON.stringify(next.voice));
       this.db.exec('COMMIT');
     } catch (err) {
       try {
@@ -405,6 +439,20 @@ export class AppStore {
 
   public isCommandBarRunning(): boolean {
     return this.commandBar.phase === 'running';
+  }
+
+  public getVoiceState(): VoiceState {
+    return { ...this.voice };
+  }
+
+  public setVoiceState(patch: Partial<VoiceState>): VoiceState {
+    this.voice = { ...this.voice, ...patch };
+    this.emit({ type: 'voice_updated', state: this.getVoiceState() });
+    return this.getVoiceState();
+  }
+
+  public isVoiceActive(): boolean {
+    return this.voice.phase === 'listening' || this.voice.phase === 'confirming';
   }
 
   public getIslandStatus(): IslandStatus {

@@ -36,6 +36,12 @@ const api: LlaiApi = {
   logoutPoe: () => ipcRenderer.invoke('llai:logoutPoe'),
   openExternalUrl: (url) => ipcRenderer.invoke('llai:openExternalUrl', url),
 
+  sendVoiceAudio: (samples) => ipcRenderer.send('llai:voiceAudio', samples),
+  startVoiceListening: () => ipcRenderer.invoke('llai:startVoiceListening'),
+  cancelVoice: () => ipcRenderer.invoke('llai:cancelVoice'),
+  confirmVoiceNow: () => ipcRenderer.invoke('llai:confirmVoiceNow'),
+  reportVoiceMicError: (message) => ipcRenderer.send('llai:voiceMicError', message),
+
   onEvent: (listener: (event: StreamEventPayload) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, payload: StreamEventPayload) => {
       listener(payload);
