@@ -19,8 +19,11 @@ import type {
   CommandBarState,
   ImageAttachmentInput,
   IslandStatus,
+  VoicePreferences,
+  VoiceState,
 } from '../../shared/types';
 import { formatDuration } from '../../shared/utils';
+import { VoiceCaptureController } from '../utils/voiceCapture';
 
 interface PendingImage extends ImageAttachmentInput {
   id: string;
@@ -69,9 +72,36 @@ const INITIAL_ISLAND_STATUS: IslandStatus = {
   expanded: false,
 };
 
+const INITIAL_VOICE_STATE: VoiceState = {
+  phase: 'disabled',
+  enabled: false,
+  modelReady: false,
+  partialText: '',
+  finalText: '',
+  confirmEndsAt: null,
+  confirmDurationMs: 1500,
+  wakeWordLabel: '你好卢门',
+};
+
+const INITIAL_VOICE_PREFS: VoicePreferences = {
+  enabled: true,
+  wakeWords: '你好卢门',
+  keywordsThreshold: 0.35,
+  keywordsScore: 1.5,
+  silenceDurationMs: 1100,
+  confirmDelayMs: 1500,
+  hotwordsEnabled: true,
+  hotwordsScore: 1.5,
+  deviceId: '',
+};
+
+const BAR_WEIGHTS = [0.55, 1.0, 0.78, 0.45];
+
 export const IslandApp: React.FC = () => {
   const [cmd, setCmd] = useState<CommandBarState>(INITIAL_CMD_STATE);
   const [status, setStatus] = useState<IslandStatus>(INITIAL_ISLAND_STATUS);
+  const [voice, setVoice] = useState<VoiceState>(INITIAL_VOICE_STATE);
+  const [voicePrefs, setVoicePrefs] = useState<VoicePreferences>(INITIAL_VOICE_PREFS);
   const [prompt, setPrompt] = useState('');
   const [attachments, setAttachments] = useState<PendingImage[]>([]);
   const [toast, setToast] = useState<string | null>(null);
@@ -79,6 +109,9 @@ export const IslandApp: React.FC = () => {
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const barRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const captureRef = useRef<VoiceCaptureController | null>(null);
+  const smoothLevelRef = useRef(0);
   const dragRef = useRef<{
     pointerId: number;
     startScreenX: number;
@@ -89,6 +122,8 @@ export const IslandApp: React.FC = () => {
     void window.llai.getSnapshot().then((snap) => {
       setCmd(snap.commandBar);
       setStatus(snap.islandStatus);
+      setVoice(snap.voice);
+      setVoicePrefs(snap.settings.voice);
     });
 
     const unsub = window.llai.onEvent((event) => {
@@ -98,6 +133,10 @@ export const IslandApp: React.FC = () => {
         setStatus(event.status);
       } else if (event.type === 'conversations_updated') {
         setStatus(event.islandStatus);
+      } else if (event.type === 'voice_updated') {
+        setVoice(event.state);
+      } else if (event.type === 'settings_updated') {
+        setVoicePrefs(event.settings.voice);
       }
     });
 
@@ -105,12 +144,59 @@ export const IslandApp: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (status.expanded && cmd.phase === 'idle') {
+    const controller = new VoiceCaptureController({
+      onAudio: (samples) => {
+        window.llai.sendVoiceAudio(samples);
+      },
+      onLevel: (rms) => {
+        const target = Math.min(1, rms * 9.5);
+        smoothLevelRef.current = smoothLevelRef.current * 0.55 + target * 0.45;
+        const lv = smoothLevelRef.current;
+        for (let i = 0; i < BAR_WEIGHTS.length; i++) {
+          const el = barRefs.current[i];
+          if (!el) continue;
+          const h = Math.round(4 + lv * 14 * BAR_WEIGHTS[i]);
+          el.style.height = `${h}px`;
+        }
+      },
+      onError: (message) => {
+        window.llai.reportVoiceMicError(message);
+      },
+    });
+    captureRef.current = controller;
+    return () => {
+      controller.stop();
+      captureRef.current = null;
+    };
+  }, []);
+
+  const shouldCaptureMic = voicePrefs.enabled && voice.modelReady;
+  useEffect(() => {
+    const controller = captureRef.current;
+    if (!controller) return;
+    if (shouldCaptureMic) {
+      void controller.start(voicePrefs.deviceId);
+    } else {
+      controller.stop();
+    }
+  }, [shouldCaptureMic, voicePrefs.deviceId]);
+
+  const isVoiceListening = voice.phase === 'listening';
+  const isVoiceConfirming = voice.phase === 'confirming';
+  const isVoiceOverlay = isVoiceListening || isVoiceConfirming;
+
+  useEffect(() => {
+    if (status.expanded && cmd.phase === 'idle' && !isVoiceOverlay) {
       requestAnimationFrame(() => inputRef.current?.focus());
     }
-  }, [status.expanded, cmd.phase]);
+  }, [status.expanded, cmd.phase, isVoiceOverlay]);
 
-  const needTall = status.expanded && ((cmd.phase === 'idle' && attachments.length > 0) || Boolean(toast));
+  const voiceTextLen = isVoiceConfirming ? voice.finalText.length : voice.partialText.length;
+  const needTall =
+    status.expanded &&
+    ((isVoiceOverlay && voiceTextLen > 24) ||
+      (!isVoiceOverlay && cmd.phase === 'idle' && attachments.length > 0) ||
+      Boolean(toast));
 
   useEffect(() => {
     if (status.expanded) {
@@ -119,28 +205,50 @@ export const IslandApp: React.FC = () => {
   }, [status.expanded, needTall]);
 
   useEffect(() => {
-    if (cmd.phase !== 'running' && status.runningCount === 0) return;
-    const id = window.setInterval(() => setNow(Date.now()), 200);
+    if (cmd.phase !== 'running' && status.runningCount === 0 && !isVoiceConfirming) return;
+    const intervalMs = isVoiceConfirming ? 60 : 200;
+    const id = window.setInterval(() => setNow(Date.now()), intervalMs);
     return () => window.clearInterval(id);
-  }, [cmd.phase, status.runningCount]);
+  }, [cmd.phase, status.runningCount, isVoiceConfirming]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && status.expanded) {
-        void window.llai.collapseIsland();
+        if (isVoiceOverlay) {
+          void window.llai.cancelVoice();
+        } else {
+          void window.llai.collapseIsland();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [status.expanded]);
+  }, [status.expanded, isVoiceOverlay]);
 
-  const showPlaceholderToast = (label: string) => {
-    setToast(`${label}暂未接入`);
+  const showToast = (msg: string) => {
+    setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;
-    }, 1800);
+    }, 2200);
+  };
+
+  const handleVoiceButtonClick = () => {
+    if (!voicePrefs.enabled) {
+      showToast('请先在设置 → 语音中开启语音唤醒');
+      return;
+    }
+    if (voice.phase === 'error' && voice.errorMessage) {
+      showToast(voice.errorMessage);
+      void window.llai.startVoiceListening();
+      return;
+    }
+    if (voice.phase === 'initializing') {
+      showToast('语音模型加载中…');
+      return;
+    }
+    void window.llai.startVoiceListening();
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
@@ -223,6 +331,8 @@ export const IslandApp: React.FC = () => {
     const isRunning = cmd.phase === 'running' || status.runningCount > 0;
     const isError = !isRunning && (cmd.phase === 'error' || status.hasError);
     const isDone = !isRunning && !isError && (cmd.phase === 'done' || status.unreadCount > 0);
+    const isVoiceStandby = voice.phase === 'standby';
+    const isVoiceErr = voice.phase === 'error' && voicePrefs.enabled;
     const pillState = isRunning ? 'running' : isError ? 'error' : isDone ? 'done' : 'idle';
 
     return (
@@ -242,7 +352,11 @@ export const IslandApp: React.FC = () => {
                 ? '运行异常 · 点击查看'
                 : isDone
                   ? '有新回复 · 点击查看'
-                  : 'Lumen（点击展开 / 拖动调整位置）'
+                  : isVoiceErr
+                    ? `语音异常：${voice.errorMessage || '未就绪'}`
+                    : isVoiceStandby
+                      ? `Lumen · 语音待机（说「${voice.wakeWordLabel}」唤醒）`
+                      : 'Lumen（点击展开 / 拖动调整位置）'
           }
           onPointerDown={handlePillPointerDown}
           onPointerMove={handlePillPointerMove}
@@ -269,7 +383,11 @@ export const IslandApp: React.FC = () => {
               </span>
             </>
           ) : (
-            <span className="island-idle-bar" />
+            <span className="island-idle-wrap">
+              {isVoiceStandby && <span className="island-dot voice" />}
+              {isVoiceErr && <span className="island-dot voice-warn" />}
+              <span className="island-idle-bar" />
+            </span>
           )}
         </div>
       </div>
@@ -277,6 +395,15 @@ export const IslandApp: React.FC = () => {
   }
 
   // ===== Expanded Top-Center Bar =====
+  const confirmRemainMs =
+    isVoiceConfirming && voice.confirmEndsAt !== null
+      ? Math.max(0, voice.confirmEndsAt - now)
+      : 0;
+  const confirmRatio =
+    isVoiceConfirming && voice.confirmDurationMs > 0
+      ? Math.min(1, confirmRemainMs / voice.confirmDurationMs)
+      : 0;
+
   return (
     <div
       className="cmd-canvas"
@@ -286,8 +413,98 @@ export const IslandApp: React.FC = () => {
         window.llai.showIslandMenu();
       }}
     >
-      <div className={`cmd-shell ${cmd.phase}`}>
-        {cmd.phase === 'idle' && (
+      <div
+        className={`cmd-shell ${
+          isVoiceOverlay ? voice.phase : cmd.phase
+        } ${needTall && isVoiceOverlay ? 'tall' : ''}`}
+      >
+        {isVoiceListening && (
+          <>
+            <span className="cmd-leading voice">
+              <Mic size={14} />
+            </span>
+
+            <div className="voice-text-body">
+              <div className="voice-meta-line">
+                <span className="voice-wave" aria-hidden="true">
+                  {BAR_WEIGHTS.map((_, i) => (
+                    <span
+                      key={i}
+                      ref={(el) => {
+                        barRefs.current[i] = el;
+                      }}
+                      className="voice-wave-bar"
+                    />
+                  ))}
+                </span>
+                <span className="voice-status-tag">
+                  {voice.partialText ? '正在识别…' : '正在聆听…'}
+                </span>
+              </div>
+              <div className={`voice-transcript ${voice.partialText ? '' : 'placeholder'}`}>
+                {voice.partialText || '请直接说出问题，说完停顿自动识别'}
+              </div>
+            </div>
+
+            <div className="cmd-tools">
+              <button
+                type="button"
+                className="cmd-action-chip"
+                onClick={() => void window.llai.cancelVoice()}
+                title="取消语音"
+              >
+                <X size={13} />
+                取消
+              </button>
+            </div>
+          </>
+        )}
+
+        {isVoiceConfirming && (
+          <>
+            <span className="cmd-leading confirming">
+              <CheckCircle2 size={15} />
+            </span>
+
+            <div className="voice-text-body">
+              <div className="voice-meta-line">
+                <span className="voice-status-tag confirming">
+                  {(confirmRemainMs / 1000).toFixed(1)}s 后自动发送
+                </span>
+              </div>
+              <div className="voice-transcript">{voice.finalText}</div>
+            </div>
+
+            <div className="cmd-tools">
+              <button
+                type="button"
+                className="cmd-action-chip"
+                onClick={() => void window.llai.cancelVoice()}
+                title="取消发送"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="cmd-action-chip primary"
+                onClick={() => void window.llai.confirmVoiceNow()}
+                title="立即发送给 Agent"
+              >
+                <Send size={12} />
+                发送
+              </button>
+            </div>
+
+            <div className="voice-confirm-track">
+              <div
+                className="voice-confirm-fill"
+                style={{ width: `${(confirmRatio * 100).toFixed(1)}%` }}
+              />
+            </div>
+          </>
+        )}
+
+        {!isVoiceOverlay && cmd.phase === 'idle' && (
           <>
             <span className="cmd-leading">
               <Sparkles size={14} />
@@ -313,10 +530,18 @@ export const IslandApp: React.FC = () => {
             <div className="cmd-tools">
               <button
                 type="button"
-                className="cmd-tool-btn placeholder"
-                title="语音输入（占位）"
+                className={`cmd-tool-btn ${voice.phase === 'standby' ? 'voice-ready' : voice.phase === 'error' ? 'placeholder' : ''}`}
+                title={
+                  voice.phase === 'standby'
+                    ? `点击开始说话（或直接说「${voice.wakeWordLabel}」）`
+                    : voice.phase === 'initializing'
+                      ? '语音模型加载中…'
+                      : voice.phase === 'error'
+                        ? voice.errorMessage || '语音未就绪'
+                        : '语音唤醒已关闭（点击前往设置开启）'
+                }
                 data-action-id="voice_input"
-                onClick={() => showPlaceholderToast('语音输入')}
+                onClick={handleVoiceButtonClick}
               >
                 <Mic size={15} />
               </button>
@@ -325,7 +550,7 @@ export const IslandApp: React.FC = () => {
                 className="cmd-tool-btn placeholder"
                 title="扩选截屏（占位）"
                 data-action-id="expand_screenshot"
-                onClick={() => showPlaceholderToast('扩选截屏')}
+                onClick={() => showToast('扩选截屏暂未接入')}
               >
                 <Scan size={15} />
               </button>
@@ -351,7 +576,7 @@ export const IslandApp: React.FC = () => {
           </>
         )}
 
-        {cmd.phase === 'running' && (
+        {!isVoiceOverlay && cmd.phase === 'running' && (
           <>
             <span className="cmd-leading">
               <Loader2 size={14} className="spin-slow" />
@@ -403,7 +628,7 @@ export const IslandApp: React.FC = () => {
           </>
         )}
 
-        {(cmd.phase === 'done' || cmd.phase === 'error' || cmd.phase === 'aborted') && (
+        {!isVoiceOverlay && (cmd.phase === 'done' || cmd.phase === 'error' || cmd.phase === 'aborted') && (
           <>
             <span className={`cmd-leading ${cmd.phase}`}>
               {cmd.phase === 'done' && <CheckCircle2 size={15} />}
@@ -458,7 +683,7 @@ export const IslandApp: React.FC = () => {
         )}
       </div>
 
-      {cmd.phase === 'idle' && attachments.length > 0 && (
+      {!isVoiceOverlay && cmd.phase === 'idle' && attachments.length > 0 && (
         <div className="cmd-attach-tray">
           {attachments.map((img) => (
             <div key={img.id} className="cmd-attach-item">

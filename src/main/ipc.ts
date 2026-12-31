@@ -14,13 +14,15 @@ import {
 } from './config';
 import type { Poe2Service } from './poe2/service';
 import type { AppStore } from './store';
+import type { VoiceService } from './voice/service';
 import type { WindowManager } from './windows';
 
 export function registerIpcHandlers(
   store: AppStore,
   windows: WindowManager,
   agent: AgentEngine,
-  poe2: Poe2Service
+  poe2: Poe2Service,
+  voice: VoiceService
 ): void {
   store.setEventListener((event) => {
     windows.broadcast(event);
@@ -35,6 +37,7 @@ export function registerIpcHandlers(
       settings: toPublicSettings(store.getSettings()),
       commandBar: store.getCommandBarState(),
       islandStatus: store.getIslandStatus(),
+      voice: store.getVoiceState(),
     };
   });
 
@@ -109,6 +112,10 @@ export function registerIpcHandlers(
   });
 
   ipcMain.handle('llai:collapseIsland', () => {
+    if (store.isVoiceActive()) {
+      voice.cancel();
+      return;
+    }
     windows.collapseIsland();
   });
 
@@ -153,6 +160,9 @@ export function registerIpcHandlers(
     if (prevEff.poesessid !== eff.poesessid) {
       poe2.reloadTradeConfig(eff.poesessid || null);
     }
+    if (patch.voice) {
+      voice.onSettingsChanged();
+    }
     if (windows.islandWindow && !windows.islandWindow.isDestroyed()) {
       if (next.island.visible) windows.showIslandInactive();
       else {
@@ -195,5 +205,33 @@ export function registerIpcHandlers(
     } catch {
       // ignore invalid URL
     }
+  });
+
+  ipcMain.on('llai:voiceAudio', (_e, samples: unknown) => {
+    if (samples instanceof Float32Array) {
+      voice.pushAudio(samples);
+    } else if (ArrayBuffer.isView(samples)) {
+      const view = samples as ArrayBufferView;
+      const copy = new Float32Array(
+        view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength)
+      );
+      voice.pushAudio(copy);
+    }
+  });
+
+  ipcMain.handle('llai:startVoiceListening', () => {
+    voice.startManualListening();
+  });
+
+  ipcMain.handle('llai:cancelVoice', () => {
+    voice.cancel();
+  });
+
+  ipcMain.handle('llai:confirmVoiceNow', () => {
+    voice.confirmNow();
+  });
+
+  ipcMain.on('llai:voiceMicError', (_e, message: string | null) => {
+    voice.reportMicError(typeof message === 'string' && message.trim() ? message.trim() : null);
   });
 }

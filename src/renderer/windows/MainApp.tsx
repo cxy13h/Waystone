@@ -20,6 +20,7 @@ import type {
   ConversationSummary,
   ImageAttachmentInput,
   PublicSettings,
+  VoiceState,
 } from '../../shared/types';
 import { formatRelativeTime } from '../../shared/utils';
 import { MessageItem } from '../components/MessageItem';
@@ -82,6 +83,7 @@ export const MainApp: React.FC = () => {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [activeConv, setActiveConv] = useState<Conversation | null>(null);
   const [settings, setSettings] = useState<PublicSettings | null>(null);
+  const [voiceState, setVoiceState] = useState<VoiceState | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [draft, setDraft] = useState('');
@@ -120,6 +122,7 @@ export const MainApp: React.FC = () => {
       setActiveId(snap.activeConversationId);
       setActiveConv(snap.activeConversation);
       setSettings(snap.settings);
+      setVoiceState(snap.voice);
       requestAnimationFrame(() => scrollToBottom(false));
     });
 
@@ -143,6 +146,8 @@ export const MainApp: React.FC = () => {
         });
       } else if (event.type === 'settings_updated') {
         setSettings(event.settings);
+      } else if (event.type === 'voice_updated') {
+        setVoiceState(event.state);
       } else if (event.type === 'focus_composer') {
         if (event.prefill) setDraft(event.prefill);
         requestAnimationFrame(() => textareaRef.current?.focus());
@@ -537,6 +542,7 @@ export const MainApp: React.FC = () => {
       {settingsOpen && settings && (
         <SettingsModal
           settings={settings}
+          voiceState={voiceState}
           onClose={() => setSettingsOpen(false)}
           onUpdated={(next) => setSettings(next)}
         />

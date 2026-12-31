@@ -38,4 +38,15 @@ await Promise.all([
     external: ['electron', 'node:sqlite'],
     logLevel: 'info',
   }),
+  build({
+    entryPoints: ['src/main/voice/worker.ts'],
+    outfile: 'dist/main/voice-worker.cjs',
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node22',
+    sourcemap: true,
+    external: ['electron', 'node:sqlite', 'sherpa-onnx-node'],
+    logLevel: 'info',
+  }),
 ]);

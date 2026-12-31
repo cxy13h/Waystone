@@ -112,6 +112,41 @@ export interface IslandPreferences {
   visible: boolean;
 }
 
+export interface VoicePreferences {
+  enabled: boolean;
+  wakeWords: string;
+  keywordsThreshold: number;
+  keywordsScore: number;
+  silenceDurationMs: number;
+  confirmDelayMs: number;
+  hotwordsEnabled: boolean;
+  hotwordsScore: number;
+  deviceId: string;
+}
+
+export type VoicePhase =
+  | 'disabled'
+  | 'initializing'
+  | 'standby'
+  | 'listening'
+  | 'confirming'
+  | 'error';
+
+export interface VoiceState {
+  phase: VoicePhase;
+  enabled: boolean;
+  modelReady: boolean;
+  partialText: string;
+  finalText: string;
+  confirmEndsAt: number | null;
+  confirmDurationMs: number;
+  wakeWordLabel: string;
+  lastKeyword?: string;
+  errorMessage?: string;
+  source?: 'kws' | 'manual';
+  hotwordCount?: number;
+}
+
 export interface StoredSettings {
   baseUrl: string;
   model: string;
@@ -119,6 +154,7 @@ export interface StoredSettings {
   poesessidEncrypted?: string;
   defaultLeague: string;
   island: IslandPreferences;
+  voice: VoicePreferences;
 }
 
 export interface PublicSettings {
@@ -130,6 +166,7 @@ export interface PublicSettings {
   poesessidConfigured: boolean;
   defaultLeague: string;
   island: IslandPreferences;
+  voice: VoicePreferences;
 }
 
 export interface UpdateSettingsInput {
@@ -141,6 +178,7 @@ export interface UpdateSettingsInput {
   clearPoesessid?: boolean;
   defaultLeague?: string;
   island?: Partial<IslandPreferences>;
+  voice?: Partial<VoicePreferences>;
 }
 
 export interface TradeWhisperInput {
@@ -190,6 +228,7 @@ export interface AppSnapshot {
   settings: PublicSettings;
   commandBar: CommandBarState;
   islandStatus: IslandStatus;
+  voice: VoiceState;
 }
 
 export type StreamEventPayload =
@@ -197,6 +236,7 @@ export type StreamEventPayload =
   | { type: 'conversation_updated'; conversation: Conversation }
   | { type: 'command_bar_updated'; state: CommandBarState }
   | { type: 'island_status_updated'; status: IslandStatus }
+  | { type: 'voice_updated'; state: VoiceState }
   | { type: 'settings_updated'; settings: PublicSettings }
   | { type: 'select_conversation'; conversationId: string | null }
   | { type: 'focus_composer'; prefill?: string };
@@ -239,5 +279,10 @@ export interface LlaiApi {
   openLoginWindow: () => Promise<void>;
   logoutPoe: () => Promise<PublicSettings>;
   openExternalUrl: (url: string) => Promise<void>;
+  sendVoiceAudio: (samples: Float32Array) => void;
+  startVoiceListening: () => Promise<void>;
+  cancelVoice: () => Promise<void>;
+  confirmVoiceNow: () => Promise<void>;
+  reportVoiceMicError: (message: string | null) => void;
   onEvent: (listener: (event: StreamEventPayload) => void) => () => void;
 }
