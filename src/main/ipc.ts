@@ -154,7 +154,7 @@ export function registerIpcHandlers(
       poe2.reloadTradeConfig(eff.poesessid || null);
     }
     if (windows.islandWindow && !windows.islandWindow.isDestroyed()) {
-      if (next.island.visible) windows.islandWindow.showInactive();
+      if (next.island.visible) windows.showIslandInactive();
       else {
         store.setIslandExpanded(false);
         windows.islandWindow.hide();

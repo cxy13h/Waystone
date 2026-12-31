@@ -48,6 +48,8 @@ export class WindowManager {
   private isQuitting = false;
   private dragOriginX: number | null = null;
   private blurCollapseTimer: NodeJS.Timeout | null = null;
+  private topMostTimer: NodeJS.Timeout | null = null;
+  private islandMenuOpen = false;
   private showMainOnReady = true;
   private islandTall = false;
   private onPoeLoginSuccess: ((poesessid: string) => void) | null = null;
@@ -60,6 +62,7 @@ export class WindowManager {
 
   public setQuitting(quitting: boolean): void {
     this.isQuitting = quitting;
+    if (quitting) this.stopTopMostWatchdog();
   }
 
   public init(opts: { requireLogin?: boolean } = {}): void {
@@ -183,9 +186,18 @@ export class WindowManager {
       webPreferences: this.commonWebPreferences(),
     });
 
-    win.setAlwaysOnTop(true, 'floating');
+    this.ensureIslandOnTop(win);
+    try {
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    } catch {
+      // ignore if unsupported on current platform
+    }
     this.attachSafeExternalLinks(win);
     void win.loadURL(getPageUrl('island'));
+
+    win.on('show', () => {
+      this.ensureIslandOnTop(win);
+    });
 
     win.on('blur', () => {
       if (!this.store.isIslandExpanded()) return;
@@ -207,10 +219,53 @@ export class WindowManager {
     });
 
     win.on('closed', () => {
+      this.stopTopMostWatchdog();
       this.islandWindow = null;
     });
 
     this.islandWindow = win;
+    this.startTopMostWatchdog();
+  }
+
+  /**
+   * Re-asserts highest Electron topmost band (`screen-saver`) so the island stays
+   * above borderless-fullscreen apps/games and survives Windows HWND_TOPMOST z-order decay.
+   */
+  public ensureIslandOnTop(target?: BrowserWindow | null): void {
+    const win = target ?? this.islandWindow;
+    if (!win || win.isDestroyed() || this.islandMenuOpen || this.isQuitting) return;
+    win.setAlwaysOnTop(true, 'screen-saver', 1);
+    win.moveTop();
+  }
+
+  private startTopMostWatchdog(): void {
+    if (this.topMostTimer) return;
+    this.topMostTimer = setInterval(() => {
+      if (
+        this.isQuitting ||
+        this.islandMenuOpen ||
+        !this.store.getSettings().island.visible ||
+        !this.islandWindow ||
+        this.islandWindow.isDestroyed() ||
+        !this.islandWindow.isVisible()
+      ) {
+        return;
+      }
+      this.ensureIslandOnTop(this.islandWindow);
+    }, 2500);
+  }
+
+  private stopTopMostWatchdog(): void {
+    if (this.topMostTimer) {
+      clearInterval(this.topMostTimer);
+      this.topMostTimer = null;
+    }
+  }
+
+  public showIslandInactive(): void {
+    if (!this.islandWindow || this.islandWindow.isDestroyed()) return;
+    this.islandWindow.showInactive();
+    this.ensureIslandOnTop(this.islandWindow);
   }
 
   public expandIsland(): void {
@@ -227,6 +282,7 @@ export class WindowManager {
     win.setBounds(bounds, false);
     win.setFocusable(true);
     win.show();
+    this.ensureIslandOnTop(win);
     win.focus();
     win.webContents.focus();
   }
@@ -244,6 +300,7 @@ export class WindowManager {
     win.setBounds(this.getIslandBounds(false, false), false);
     if (this.store.getSettings().island.visible) {
       win.showInactive();
+      this.ensureIslandOnTop(win);
     } else {
       win.hide();
     }
@@ -258,6 +315,7 @@ export class WindowManager {
       this.store.isIslandExpanded()
     ) {
       this.islandWindow.setBounds(this.getIslandBounds(true, tall), false);
+      this.ensureIslandOnTop(this.islandWindow);
     }
   }
 
@@ -305,6 +363,7 @@ export class WindowManager {
     });
     this.store.setSettings(next);
     this.islandWindow.setBounds(this.getIslandBounds(false, false), false);
+    this.ensureIslandOnTop(this.islandWindow);
   }
 
   public showIslandContextMenu(): void {
@@ -346,13 +405,25 @@ export class WindowManager {
         },
       },
     ]);
-    menu.popup({ window: this.islandWindow ?? undefined });
+    this.islandMenuOpen = true;
+    menu.popup({
+      window: this.islandWindow ?? undefined,
+      callback: () => {
+        this.islandMenuOpen = false;
+        if (this.store.getSettings().island.visible) {
+          this.ensureIslandOnTop(this.islandWindow);
+        }
+      },
+    });
   }
 
   public repositionIsland(): void {
     if (!this.islandWindow || this.islandWindow.isDestroyed()) return;
     const expanded = this.store.isIslandExpanded();
     this.islandWindow.setBounds(this.getIslandBounds(expanded, this.islandTall), false);
+    if (this.islandWindow.isVisible()) {
+      this.ensureIslandOnTop(this.islandWindow);
+    }
   }
 
   private createTray(): void {
@@ -379,7 +450,7 @@ export class WindowManager {
           const next = applySettingsPatch(cur, { island: { visible: nextVisible } });
           this.store.setSettings(next);
           if (this.islandWindow && !this.islandWindow.isDestroyed()) {
-            if (nextVisible) this.islandWindow.showInactive();
+            if (nextVisible) this.showIslandInactive();
             else {
               this.store.setIslandExpanded(false);
               this.islandWindow.hide();
@@ -513,7 +584,7 @@ export class WindowManager {
       !this.islandWindow.isDestroyed() &&
       this.store.getSettings().island.visible
     ) {
-      this.islandWindow.showInactive();
+      this.showIslandInactive();
     }
   }
 
@@ -559,6 +630,7 @@ export class WindowManager {
   }
 
   public destroyTray(): void {
+    this.stopTopMostWatchdog();
     this.tray?.destroy();
     this.tray = null;
   }
