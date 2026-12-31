@@ -1,6 +1,6 @@
 {
   "name": "llai-desktop-agent",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Custom low-distraction desktop AI Agent prototype with typed streaming and pure Tool Calling cards",
   "type": "module",
